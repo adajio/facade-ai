@@ -351,7 +351,20 @@ function registerScopes(app: FastifyInstance, db: Pool) {
   });
 }
 
+function configuredViewerPair() {
+  const setting = process.env.FACADE_PROJECT_VIEWER_PAIR?.trim();
+  if (!setting) return [];
+  try {
+    const users = setting.split(',').map((id) => uuid(id.trim()));
+    if (users.length === 2 && users[0] !== users[1]) return users;
+  } catch (error) {
+    if (!(error instanceof AccessError)) throw error;
+  }
+  throw new Error('FACADE_PROJECT_VIEWER_PAIR must contain two distinct user UUIDs');
+}
+
 export function registerProjects(app: FastifyInstance, db: Pool) {
+  const viewerPair = configuredViewerPair();
   app.get('/api/me', (request) => listProjects(db, request));
 
   app.post('/api/projects', async (request, reply) => {
@@ -387,12 +400,24 @@ export function registerProjects(app: FastifyInstance, db: Pool) {
          VALUES ($1, $2, $3, 'project_manager')`,
         [actor.organizationId, project.id, actor.userId],
       );
+      const peer = viewerPair.includes(actor.userId) ? viewerPair.find((id) => id !== actor.userId) : undefined;
+      let details: { automaticViewerId: string } | undefined;
+      if (peer) {
+        const { rowCount } = await tx.query(
+          `INSERT INTO project_memberships (organization_id, project_id, user_id, role)
+           SELECT organization_id, $2, id, 'viewer' FROM users
+           WHERE organization_id = $1 AND id = $3 AND state = 'active' AND NOT technical_operator`,
+          [actor.organizationId, project.id, peer],
+        );
+        if (rowCount) details = { automaticViewerId: peer };
+      }
+      const audit = { projectId: project.id, objectId: project.id, details };
       if (!legacy) {
         const initialized = await resolveDefault(tx, project, [], actor);
         const catalog = initialized.catalogVersionId ? await getCatalog(tx, actor.organizationId, initialized.catalogVersionId) : null;
         return {
           status: 201, body: { ...initialized, catalog, catalogState: catalogState(catalog), stageStatus: stageStatus(initialized), scopes: [] },
-          audit: { projectId: project.id, objectId: project.id, version: initialized.version },
+          audit: { ...audit, version: initialized.version },
         };
       }
       const { rows: [scope] } = await tx.query<ProjectScope>(
@@ -403,7 +428,7 @@ export function registerProjects(app: FastifyInstance, db: Pool) {
       const { id, name, organizationId, catalogVersionId, version } = project;
       return {
         status: 201, body: { id, name, organizationId, catalogVersionId, version, scopes: [scope] },
-        audit: { projectId: project.id, objectId: project.id, version: project.version },
+        audit: { ...audit, version: project.version },
       };
     });
     return reply.code(result.status).header('ETag', `"${result.body.version}"`).send(result.body);

@@ -47,7 +47,7 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
 
   async function request(path, {
-    auth, body, method = 'GET', key, version, status = 200, csrf = true, source = origin,
+    auth, body, method = 'GET', key, version, status = 200, csrf = true, base = origin, source = base,
   } = {}) {
     const headers = { Origin: source };
     if (auth) headers.Cookie = auth.cookie;
@@ -56,7 +56,7 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
     if (version != null) headers['If-Match'] = `"${version}"`;
     const serialized = body === undefined ? undefined : JSON.stringify(body);
     if (serialized !== undefined) headers['Content-Type'] = 'application/json';
-    const response = await fetch(`${origin}/api${path}`, { headers, body: serialized, method });
+    const response = await fetch(`${base}/api${path}`, { headers, body: serialized, method });
     assert.equal(response.status, status, `${method} ${path}`);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const value = status === 204 ? undefined : await response.json();
@@ -71,13 +71,13 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
   }
 
   const owner = await login(' Owner ');
-  async function invite(login) {
+  async function invite(login, inviter = owner) {
     const { value } = await request('/users/invitations', {
-      auth: owner, method: 'POST', body: { login }, key: `invite:${login}`, status: 201,
+      auth: inviter, method: 'POST', body: { login }, key: `invite:${login}`, status: 201,
     });
     assert.ok(value.token);
     const replay = await request('/users/invitations', {
-      auth: owner, method: 'POST', body: { login }, key: `invite:${login}`, status: 201,
+      auth: inviter, method: 'POST', body: { login }, key: `invite:${login}`, status: 201,
     });
     assert.equal(replay.value.id, value.id);
     assert.equal(replay.value.token, undefined);
@@ -598,6 +598,73 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
       auth: admin2session, method: 'PATCH', version: 1, key: 'remove-last-admin', body: { orgAdmin: false }, status: 409,
     });
     assert.equal(last.value.code, 'last_org_admin');
+  });
+
+  await t.test('configured pair can view each other’s new projects', async (t) => {
+    const pair = ['project-owner-a', 'project-owner-b'];
+    const administrator = await login('owner');
+    const pairIds = await Promise.all(pair.map(async (name) => {
+      const userId = await invite(name, administrator);
+      await request(`/users/${userId}`, {
+        auth: administrator, method: 'PATCH', key: `create-right:${name}`, version: 2,
+        body: { canCreateProject: true },
+      });
+      return userId;
+    }));
+    const sessions = await Promise.all(pair.map((name) => login(name)));
+    const before = (await request('/projects', {
+      auth: sessions[0], method: 'POST', key: 'before-pair', body: { mode: 'intake', name: 'before pair' }, status: 201,
+    })).value;
+
+    const previousPair = process.env.FACADE_PROJECT_VIEWER_PAIR;
+    process.env.FACADE_PROJECT_VIEWER_PAIR = pairIds.join(',');
+    t.after(() => {
+      if (previousPair === undefined) delete process.env.FACADE_PROJECT_VIEWER_PAIR;
+      else process.env.FACADE_PROJECT_VIEWER_PAIR = previousPair;
+    });
+    const pairedApp = await createApi(app.config);
+    t.after(() => pairedApp.close());
+    const base = await pairedApp.listen({ host: '127.0.0.1', port: 0 });
+    const call = (path, options) => request(path, { ...options, base });
+    await call(`/projects/${before.id}`, { auth: sessions[1], status: 404 });
+    const unpaired = (await call('/projects', {
+      auth: administrator, method: 'POST', key: 'unpaired', body: { mode: 'intake', name: 'unpaired' }, status: 201,
+    })).value;
+
+    for (const [index, auth] of sessions.entries()) {
+      const viewer = sessions[1 - index];
+      const body = index === 0 ? { mode: 'intake', name: 'new from A' } : {
+        name: 'new from B', catalogVersionId: project.catalogVersionId,
+      };
+      const options = { auth, method: 'POST', key: `new-from-${index}`, body, status: 201 };
+      const { value: created } = await call('/projects', options);
+      const path = `/projects/${created.id}`;
+      assert.deepEqual((await call('/projects', options)).value, created);
+
+      assert.equal((await call(path, { auth })).value.role, 'project_manager');
+      assert.deepEqual((await call(path, { auth: viewer })).value.actions, ['project:read']);
+      const profile = (await call('/me', { auth: viewer })).value;
+      assert.equal(profile.projects.find(({ id }) => id === created.id)?.role, 'viewer');
+      const members = (await call(path + '/members', { auth })).value.members;
+      assert.equal(members.length, 2);
+      assert.equal(members.find(({ userId }) => userId === pairIds[1 - index])?.role, 'viewer');
+      await call(path + '/members', { auth: viewer, status: 403 });
+      await call(`/projects/${unpaired.id}`, { auth: viewer, status: 404 });
+
+      const { rows } = await db.query(
+        "SELECT details FROM access_audit WHERE project_id = $1 AND action = 'project.create'",
+        [created.id],
+      );
+      assert.deepEqual(rows.map(({ details }) => details), [{ automaticViewerId: pairIds[1 - index] }]);
+
+      if (index === 1) {
+        await call(path + '/members/' + pairIds[0], {
+          auth, method: 'DELETE', key: 'remove-paired-viewer', version: created.version,
+        });
+        assert.deepEqual((await call('/projects', options)).value, created);
+        await call(path, { auth: await login(pair[0]), status: 404 });
+      }
+    }
   });
 
   await t.test('login limits also apply to unknown accounts', async () => {
