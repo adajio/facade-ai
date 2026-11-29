@@ -1,6 +1,7 @@
 <script lang="ts">
   import { preliminaryQuestions, preliminaryStatusLabels, type PreliminaryReview, type PreliminaryStatus } from './preliminary-review';
   import { date } from './format';
+  import { analysisScenarioLabel } from './intake';
   import { denied, describe, id, interrupted, type Api } from './http';
   import { projectV1, scopedUrl } from './workspace';
   import { readingStopMessages, readingStopReason } from './reading-stop';
@@ -26,6 +27,9 @@
   let textArea = $state<HTMLTextAreaElement>();
   let letterReading = $state<{ project: string; data: Pick<TerraReading, 'enabled' | 'receipt' | 'report' | 'progress'> }>();
   let selected = $derived(reviews.find((item) => item.id === selectedId));
+  let scopeNote = $derived(selected?.model === 'gemini-3.8-flash'
+    ? selected.scopeNote.replace(/^Сценарий 1\. Проверено по чек-листу после классификации, OCR и извлечения фактов\.\s*/u, '')
+    : selected?.scopeNote);
   let progressReviewId = $derived(mode === 'review' && selected?.isCurrent && selected.model !== 'gemini-3.8-flash' ? selected.id : undefined);
   const letterReviewId = $derived(mode === 'letter' && selected?.isCurrent && selected.model !== 'gemini-3.8-flash' ? selected.id : undefined);
   const letterStop = $derived.by(() => {
@@ -144,8 +148,8 @@
       </label>
     {/if}
     <p title={selected.receiptId}><strong>{selected.isCurrent ? 'Актуальный разбор' : 'Исторический разбор'}</strong> · {date(selected.createdAt)}</p>
-    <p class="meta" title={'Версия каталога: ' + selected.catalogVersionId}>{selected.stage} · Сценарий {selected.model === 'gemini-3.8-flash' ? 1 : 2}</p>
-    {#if selected.scopeNote}<p>{selected.scopeNote}</p>{/if}
+    <p class="meta" title={'Версия каталога: ' + selected.catalogVersionId}>{selected.stage} · {analysisScenarioLabel(selected.model === 'gemini-3.8-flash' ? 1 : 2)}</p>
+    {#if scopeNote}<p>{scopeNote}</p>{/if}
     {#if mode === 'review' && selected.isCurrent && selected.model !== 'gemini-3.8-flash'}
       {#if progressError}<p role="alert">Не удалось загрузить состояние постраничного чтения: {progressError}</p>{/if}
       {#if progress && !progressError}

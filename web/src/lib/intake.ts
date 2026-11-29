@@ -3,6 +3,10 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { type Commands } from './commands';
 import { type Api, id } from './http';
 
+export function analysisScenarioLabel(scenario: 1 | 2): string {
+  return scenario === 1 ? 'Сценарий A1' : 'Сценарий A2';
+}
+
 export type Receipt = {
   analysisScenario?: 1 | 2;
   analysisBaseReviewId?: string | null;
