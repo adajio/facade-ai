@@ -4,7 +4,7 @@
   import { ApiError, describe, id, interrupted, query, type Api } from '../lib/http';
   import { date, bytes, count, label } from '../lib/format';
   import {
-    fileChecksum, itemPath, pendingReceipt, receiptPath, relativePath, sendFile, sendManifestFile,
+    analysisScenarioLabel, fileChecksum, itemPath, pendingReceipt, receiptPath, relativePath, sendFile, sendManifestFile,
     type Capabilities, type Inventory, type ManifestItem, type NewInput, type Occurrence, type Receipt, type Upload, type UploadProgress,
   } from '../lib/intake';
   import { getIntakeTransfers } from '../lib/intake-transfers';
@@ -570,7 +570,7 @@
     const resume = resumeItems;
     const mode = leaveOpen ? 'open' : 'once';
     if (!active && analysisScenario === 1 && !capabilities?.analysisScenarios?.includes(1)) {
-      operationError = 'Сценарий 1 сейчас недоступен.';
+      operationError = analysisScenarioLabel(1) + ' сейчас недоступен.';
       return;
     }
     const scenario = draft?.analysisScenario ?? selectedAnalysisScenario ?? capabilities?.defaultAnalysisScenario;
@@ -820,8 +820,8 @@
           selectedAnalysisScenario = event.currentTarget.value === '1' ? 1 : 2;
           draft = undefined;
         }} disabled={pending}>
-          <option value={1}>Сценарий 1 · Gemini и чек-лист</option>
-          <option value={2}>Сценарий 2 · Terra и адресное чтение</option>
+          <option value={1}>{analysisScenarioLabel(1)}</option>
+          <option value={2}>{analysisScenarioLabel(2)}</option>
         </select></label>
         {#if analysisScenario === 1 && capabilities.analysisBases?.length}
           <label>Досылка к разбору<select bind:value={analysisBaseReviewId} onchange={() => draft = undefined} disabled={pending}>
@@ -919,7 +919,7 @@
               <tr>
                 <td><a class="row-link" href={url(receipt.receiptId)} aria-current={receipt.receiptId === activeReceipt ? 'true' : undefined}>Поступление №{receipt.number}</a></td>
                 <td>{receipt.source === 'import' ? 'Ссылка' : 'Файлы'}</td>
-                <td>Сценарий {receipt.analysisScenario ?? 2}</td>
+                <td>{analysisScenarioLabel(receipt.analysisScenario ?? 2)}</td>
                 <td>{receipt.inventoryOpen ? 'Открыта' : 'Зафиксирована'}</td>
                 <td>{date(receipt.createdAt)}</td>
               </tr>

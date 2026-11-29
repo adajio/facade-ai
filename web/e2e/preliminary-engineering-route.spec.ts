@@ -540,6 +540,7 @@ test('Новый проект предлагает Сценарий 1 с воз�
   await fixture(page,true,false,false,false,true,1);
   await page.goto(`/projects/${projectId}/receipts?upload=1`);
   const select = page.getByLabel('Разбор поступления');
+  await expect(select.locator('option')).toHaveText(['Сценарий A1', 'Сценарий A2']);
   await expect(select).toHaveValue('1');
   await select.selectOption('2');
   await expect(select).toHaveValue('2');

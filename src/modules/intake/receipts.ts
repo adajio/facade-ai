@@ -53,7 +53,7 @@ export async function createReceipt(tx: PoolClient, input: {
   const options = await analysisOptions(tx, projectId);
   const analysisScenario = requestedScenario ?? options.defaultAnalysisScenario;
   if (analysisScenario === 1 && !options.scenarioOne)
-    invalid("analysis_scenario_unavailable", "Сценарий 1 сейчас недоступен.");
+    invalid("analysis_scenario_unavailable", "Сценарий A1 сейчас недоступен.");
   if (analysisBaseReviewId) {
     const base = await tx.query(`SELECT 1 FROM preliminary_package_reviews r
       JOIN intake_scenario_one_results s ON s.review_id=r.id

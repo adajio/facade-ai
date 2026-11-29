@@ -114,7 +114,7 @@ async function registerRoutes(app: FastifyInstance, storage: () => IntakeStorage
     const scenario = raw.analysisScenario;
     const analysisBaseReviewId = raw.analysisBaseReviewId === undefined ? undefined : uuid(raw.analysisBaseReviewId);
     if (scenario !== undefined && scenario !== 1 && scenario !== 2)
-      invalid("invalid_analysis_scenario", "Выберите Сценарий 1 или Сценарий 2.");
+      invalid("invalid_analysis_scenario", "Выберите «Сценарий A1» или «Сценарий A2».");
     const source = raw.source ?? (items?.every(item => item.kind === "link") ? "import" : "upload");
     if (source !== "upload" && source !== "import") invalid("invalid_receipt_source", "Unknown receipt source");
     const result = await executeCommand(db, request, {
