@@ -25,9 +25,18 @@ function batches(lines) {
   return items;
 }
 
-export async function journalledScenarioCall({db,snapshot,transaction,lockIntakeProject,provider,isStopped,isPaused}, operation, request) {
+export async function journalledScenarioCall({db,snapshot,transaction,lockIntakeProject,provider,isStopped,isPaused,recordActivity}, operation, request) {
   const {projectId,receiptId,preparationId} = snapshot;
   const key = digest(operation), hash = digest(request), args = [projectId,receiptId,key,hash];
+  const stage = {ocr:'a1_ocr',presence:'a1_classification',value:'a1_facts'}[operation[1]];
+  const event = (client,requestId,status,reason) => stage && recordActivity?.(client,{
+    projectId,receiptId,preparationId,stage,status,reason,
+    attemptKey:'scenario-a1-call:'+requestId,fields:{requestId,versionId:operation[0]},
+  });
+  const report = async (requestId,status,reason) => {
+    try { await event(db,requestId,status,reason); }
+    catch { console.warn('scenario_a1_journal_write_failed',receiptId,requestId,status); }
+  };
   const select = 'SELECT state,result FROM intake_scenario_one_calls WHERE project_id=$1 AND receipt_id=$2 AND request_key=$3 AND request_hash=$4';
   const attempt = await transaction(db,async tx => {
     await lockIntakeProject(tx,projectId);
@@ -49,18 +58,26 @@ export async function journalledScenarioCall({db,snapshot,transaction,lockIntake
     if (admission.used >= maxCallsPerReceipt) return {state:'limit'};
     const {rows:[reserved]} = await tx.query(`INSERT INTO intake_scenario_one_calls(project_id,receipt_id,request_key,request_hash,preparation_id,model,state)
       VALUES ($1,$2,$3,$4,$5,$6,'sending') RETURNING provider_request_id AS "requestId"`,[...args,preparationId,request.model]);
+    await event(tx,reserved.requestId,'sending');
     return {state:'reserved',requestId:reserved.requestId};
   });
   if (attempt.state !== 'reserved') return attempt;
+  let diagnostic;
   try {
-    const result = await provider({...request,requestId:attempt.requestId});
+    const result = await provider({...request,requestId:attempt.requestId,onDiagnostic:code=>{ diagnostic=code; }});
     const state = result === null ? 'rejected' : 'answered';
     await db.query(`UPDATE intake_scenario_one_calls SET state=$5,result=$6::jsonb
       WHERE project_id=$1 AND receipt_id=$2 AND request_key=$3 AND request_hash=$4 AND state='sending'`,
       [...args,state,result === null ? null : JSON.stringify(result)]);
+    await report(attempt.requestId,state === 'answered' ? 'completed' : 'rejected',
+      state === 'rejected' ? diagnostic ?? 'provider_rejected' : undefined);
     return {state,result};
-  } catch {
+  } catch (error) {
     // The request may have been billed. Keep its durable pre-send record.
+    const reason = diagnostic ?? (error?.name === 'TimeoutError' ? 'provider_timeout_outcome_unknown'
+      : ['scenario_one_response_too_large','scenario_one_provider_model_mismatch'].includes(error?.message)
+        ? error.message : 'model_outcome_unknown');
+    await report(attempt.requestId,'unknown',reason);
     return {state:'sending'};
   }
 }
@@ -246,6 +263,7 @@ export async function processScenarioOne(args) {
   const review = await publish(db,{projectId,receiptId,catalogVersionId,preparationId,model:extractionModel,
     inventory:snapshot.inventory,rows,scopeNote,draftText:composeScenarioOneDraft(currentRequests,snapshot.objectName,coverageComplete),
     scenarioOne:{files:effective,evidence:combined,coverageComplete,requests:currentRequests}});
+  if (!coverageComplete) await activity('partial','scenario_a1_incomplete_coverage',{reviewId:review.id,files:files.length});
   await activity('published',undefined,{reviewId:review.id});
   return 'published';
 }

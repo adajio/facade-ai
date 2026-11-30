@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -665,6 +665,101 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
         await call(path, { auth: await login(pair[0]), status: 404 });
       }
     }
+  });
+
+  await t.test('activity journal correlates intake failures and restricts organization data', async (t) => {
+    const adminSession = await login('owner');
+    const reader = await login('engineer');
+    await request('/admin/activity-journal', { status: 401 });
+    await request('/admin/activity-journal', { auth: reader, status: 403 });
+    await request('/admin/activity-journal?hours=2', { auth: adminSession, status: 422 });
+    const created = (await request('/projects', {
+      auth: adminSession, method: 'POST', key: 'journal-project',
+      body: { mode: 'intake', name: 'Journal fixture' }, status: 201,
+    })).value;
+    const intake = (await request(`/projects/${created.id}/receipts`, {
+      auth: adminSession, method: 'POST', key: 'journal-receipt', body: { source: 'upload' }, status: 201,
+    })).value;
+    const storage = {
+      FACADE_S3_ENDPOINT: 'http://127.0.0.1:9', FACADE_S3_BUCKET: 'synthetic',
+      FACADE_INTAKE_DISK_GUARD_BYTES: '0',
+    };
+    const originalStorage = Object.fromEntries(Object.keys(storage).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, storage);
+    t.after(() => {
+      for (const [key, value] of Object.entries(originalStorage)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+    const content = Buffer.from('synthetic part');
+    const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+    const upload = (await request(`/receipts/${intake.receiptId}/uploads`, {
+      auth: adminSession, method: 'POST', key: 'journal-upload', status: 201,
+      body: { relativePath: 'journal.txt', mediaType: 'text/plain', size: content.length, sha256: hash(content) },
+    })).value;
+    const partPath = `${origin}/api/uploads/${upload.uploadId}/parts/1`;
+    const sendPart = (bytes) => fetch(partPath, { method: 'PUT', body: bytes, headers: {
+      Cookie: adminSession.cookie, 'X-CSRF-Token': adminSession.csrf, Origin: origin,
+      'Content-Type': 'application/octet-stream', 'X-Part-Sha256': hash(bytes),
+    } });
+    const rejectedPart = await sendPart(Buffer.from('short'));
+    assert.equal(rejectedPart.status, 422);
+    const { requestId: partFailure } = await rejectedPart.json();
+    for (let replay = 0; replay < 2; replay++) {
+      const acceptedPart = await sendPart(content);
+      assert.equal(acceptedPart.status, 200);
+      await acceptedPart.arrayBuffer();
+    }
+    const requestPath = `/receipts/${intake.receiptId}/seal`;
+    const failed = (await request(requestPath, {
+      auth: adminSession, method: 'POST', key: 'journal-failure', body: { invalid: 'synthetic private payload' }, status: 422,
+    })).value;
+    let recorded;
+    for (let attempt = 0; attempt < 30 && !recorded; attempt++) {
+      const { rows } = await db.query('SELECT 1 FROM access_audit WHERE request_id=ANY($1)', [[failed.requestId, partFailure]]);
+      recorded = rows.length === 2;
+      if (!recorded) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(recorded);
+    const filter = `projectId=${created.id}&receiptId=${intake.receiptId}`;
+    const issues = (await request('/admin/activity-journal?issues=1&' + filter, { auth: adminSession })).value.events;
+    assert.equal(issues.length, 2);
+    const sealError = issues.find(({ requestId }) => requestId === failed.requestId);
+    assert.equal(sealError.reason, 'invalid_body');
+    assert.equal(sealError.httpStatus, 422);
+    assert.equal(sealError.receiptId, intake.receiptId);
+    const transferError = issues.find(({ requestId }) => requestId === partFailure);
+    assert.equal(transferError.reason, 'part_length_mismatch');
+    assert.equal(transferError.objectId, upload.uploadId);
+    assert.equal(transferError.part, 1);
+    const activity = (await request('/admin/activity-journal?' + filter, { auth: adminSession })).value.events;
+    assert.deepEqual(activity.filter(({ action }) => action === 'upload_part')
+      .map(({ objectId, part, size }) => [objectId, part, size]), [[upload.uploadId, 1, content.length]]);
+    assert.doesNotMatch(JSON.stringify(issues), /synthetic private payload/);
+
+    const { rows: [{ id: otherOrg }] } = await db.query(
+      "INSERT INTO organizations(name) VALUES('Other journal org') RETURNING id",
+    );
+    await db.query("INSERT INTO access_audit(organization_id,role,action,outcome) VALUES($1,'user','other_org_private','ok')",
+      [otherOrg]);
+    const sample = (await request('/admin/activity-journal', { auth: adminSession })).value;
+    assert.ok(sample.events.some(({ action, projectId }) => action === 'project.create' && projectId === created.id));
+    assert.ok(!sample.events.some(({ action }) => action === 'other_org_private'));
+
+    await db.query(`INSERT INTO intake_events(project_id,receipt_id,type,data,created_at)
+      SELECT $1,$2,'intake.synthetic_journal','{"private":"redaction marker"}',statement_timestamp()
+      FROM generate_series(1,62)`, [created.id, intake.receiptId]);
+    const first = (await request('/admin/activity-journal?' + filter, { auth: adminSession })).value;
+    assert.equal(first.events.length, 60);
+    assert.ok(first.nextCursor);
+    const next = (await request('/admin/activity-journal?' + filter + '&' + new URLSearchParams({
+      to: first.to, cursor: first.nextCursor,
+    }), { auth: adminSession })).value;
+    const keys = [...first.events, ...next.events].map(({ source, id }) => source + ':' + id);
+    assert.equal(keys.length, new Set(keys).size);
+    assert.ok(next.events.some(({ action }) => action === 'intake.receipt_created'));
+    assert.doesNotMatch(JSON.stringify(first), /redaction marker/);
   });
 
   await t.test('login limits also apply to unknown accounts', async () => {

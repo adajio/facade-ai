@@ -14,7 +14,7 @@ export async function readReceiptReadingActivity(tx: PoolClient, boundary: Readi
   const options = [projectId, receiptId, preparationId, reviewId, cutoff];
   const events = `SELECT stage,status,reason,event_time AS at,fields
     FROM project_reading_activity
-    WHERE project_id=$1 AND receipt_id=$2
+    WHERE project_id=$1 AND receipt_id=$2 AND stage<>'upload_part'
       AND ($3::uuid IS NULL OR preparation_id=$3 OR preparation_id IS NULL)
       AND ($5::timestamptz IS NULL OR event_time<=$5 OR fields->>'reviewId'=$4::text)`;
   const { rows: [result] } = await tx.query<{

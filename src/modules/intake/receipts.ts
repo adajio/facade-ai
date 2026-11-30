@@ -190,7 +190,7 @@ async function storeImportState(tx: PoolClient, input: ImportContext, status: Im
     [input.importId, status, reason ?? null],
   );
   const result = { importId: input.importId, status, version };
-  await appendIntakeEvent(tx, input.projectId, input.receiptId, "intake.import_updated", result);
+  await appendIntakeEvent(tx, input.projectId, input.receiptId, "intake.import_updated", { ...result, reason });
   if (status === "completed") await acceptManifestInput(tx, input);
   return result;
 }

@@ -13,7 +13,7 @@ export const sections = {
 
 export type Section = keyof typeof sections;
 export type Route = {
-  page: 'login' | 'reset' | 'invite' | 'projects' | 'project' | 'admin' | 'operator' | 'missing';
+  page: 'login' | 'reset' | 'invite' | 'projects' | 'project' | 'admin' | 'journal' | 'operator' | 'missing';
   projectId?: string;
   section?: Section;
   objectId?: string;
@@ -33,7 +33,7 @@ export function readRoute(location: Pick<Location, 'pathname' | 'search'> & { ha
     case 'login': return { page: 'login', params };
     case 'password-reset': return { page: 'reset', params };
     case 'invite': return { page: 'invite', params };
-    case 'admin': return { page: 'admin', params };
+    case 'admin': return { page: project === 'activity-journal' ? 'journal' : 'admin', params };
     case 'operator': return { page: 'operator', params };
     case 'projects':
       if (!project) return { page: 'projects', params };
