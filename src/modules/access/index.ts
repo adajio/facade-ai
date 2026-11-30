@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { accessConfig, checkCsrf, checkOrigin, readCookie } from './auth.js';
 import { AccessError, sendAccessError } from './errors.js';
+import { recordApiFailures } from './api-failures.js';
 import { registerProjects } from './projects.js';
 import { registerSessions } from './sessions.js';
 import { registerUsers } from './users.js';
@@ -24,6 +25,7 @@ function apiPath(request: FastifyRequest) {
 export async function register(app: FastifyInstance): Promise<void> {
   const config = accessConfig();
   const { db } = app;
+  recordApiFailures(app);
 
   app.addHook('onRequest', async (request, reply) => {
     const path = apiPath(request);

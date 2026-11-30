@@ -66,7 +66,13 @@
 </script>
 
 <main class="standalone" id="main">
-  <div class="heading"><h1>Администрирование</h1><button type="button" onclick={() => load()}>Обновить</button></div>
+  <div class="heading">
+    <h1>Администрирование</h1>
+    <div class="actions">
+      <a class="button" href="/admin/activity-journal">Журнал системы</a>
+      <button type="button" onclick={() => load()}>Обновить</button>
+    </div>
+  </div>
   <Notice kind="error" message={error} />
   <Notice kind="success" message={status} />
   {#if link}

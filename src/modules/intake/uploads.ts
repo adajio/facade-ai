@@ -300,8 +300,15 @@ export async function writePart(
     if (!previous) {
       await authorize?.(tx);
       await tx.query(
-        "INSERT INTO intake_parts (upload_id, number, byte_offset, length, sha256) VALUES ($1, $2, $3, $4, $5)",
-        [uploadId, number, offset, length, sha256],
+        `WITH confirmed AS (
+          INSERT INTO intake_parts (upload_id, number, byte_offset, length, sha256)
+          VALUES ($1, $2, $3, $4, $5) RETURNING upload_id, number, length
+        )
+        INSERT INTO project_reading_activity (project_id, receipt_id, stage, status, attempt_key, fields)
+        SELECT $6,$7,'upload_part','completed',upload_id||':'||number,
+          jsonb_build_object('uploadId',upload_id,'part',number,'size',length)
+        FROM confirmed`,
+        [uploadId, number, offset, length, sha256, upload.project_id, upload.receipt_id],
       );
     }
     return { number, offset, length, sha256 };

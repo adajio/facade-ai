@@ -6,6 +6,7 @@ import pg from 'pg';
 import Fastify from 'fastify';
 import { readSnapshot } from '../infra/local-terra/producer.mjs';
 import { cheaperInferenceScenario } from '../infra/local-terra/scenario-one-provider.mjs';
+import { recordPrimaryActivity } from '../infra/local-terra/activity.mjs';
 import { processScenarioOne, journalledScenarioCall } from '../infra/local-terra/scenario-one.mjs';
 
 test('Scenario 1 uses the exact CheaperInference model, JSON and ZDR', async () => {
@@ -99,12 +100,20 @@ test('sealed Scenario 1 receipt publishes from OCR, classification and facts, pr
     };
     const reader = {open:async()=>({evidence:{mediaType:'image/png',address:{unitId:'1',locator:{page:1}},id:randomUUID()},bytes:Buffer.from('synthetic image')})};
     const runReceipt = (receiptId, overrides = {}) => processScenarioOne({db,receiptId,reader,provider,readSnapshot,transaction,lockIntakeProject,
-      recordActivity:async()=>{},publish:publishPreliminaryPackageReview,isStopped:()=>false,...overrides});
+      recordActivity:recordPrimaryActivity,publish:publishPreliminaryPackageReview,isStopped:()=>false,...overrides});
     assert.equal(await readSnapshot(db,intake.receiptId),null);
     assert.equal(await runReceipt(intake.receiptId),'published');
     assert.deepEqual(requests.map(call=>call.model),['gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.8-flash']);
     assert.equal(await runReceipt(intake.receiptId),'published');
     assert.equal(requests.length,3);
+    const {rows:callEvents} = await db.query(`SELECT stage,status,fields FROM project_reading_activity
+      WHERE receipt_id=$1 AND stage LIKE 'a1_%' ORDER BY id`, [intake.receiptId]);
+    assert.deepEqual(callEvents.map(({stage,status})=>[stage,status]), [
+      ['a1_ocr','sending'],['a1_ocr','completed'],
+      ['a1_classification','sending'],['a1_classification','completed'],
+      ['a1_facts','sending'],['a1_facts','completed'],
+    ]);
+    for (const {fields} of callEvents) assert.deepEqual(Object.keys(fields).sort(), ['requestId','versionId']);
     const report=(await readPreliminaryPackageReviews(db,project)).items[0];
     assert.deepEqual(report.rows.map(row=>row.status),['present','present','not_found']);
     assert.equal(report.rows[1].sources[0].versionId,first.version);
@@ -148,12 +157,16 @@ test('sealed Scenario 1 receipt publishes from OCR, classification and facts, pr
     assert.match(revised.scopeNote,/Учтены зарегистрированные ответы/);
     const snapshot = await readSnapshot(db,next.receiptId,{scenarioOne:true});
     let calls=0;
-    const args = {db,snapshot,transaction,lockIntakeProject,isStopped:()=>false,provider:async()=>{calls++;throw Error('timeout');}};
+    const args = {db,snapshot,transaction,lockIntakeProject,recordActivity:recordPrimaryActivity,isStopped:()=>false,
+      provider:async()=>{calls++;throw new DOMException('timeout','TimeoutError');}};
     const operation = ['independent','ocr',2], request={model:'gemini-3.8-flash',instruction:'read',content:'fixture'};
     assert.equal((await journalledScenarioCall(args,operation,request)).state,'sending');
     assert.equal((await journalledScenarioCall(args,operation,request)).state,'sending');
     assert.equal((await journalledScenarioCall(args,operation,{...request,content:'changed fixture'})).state,'sending');
     assert.equal(calls,1);
+    const {rows:unknown} = await db.query(`SELECT status,reason FROM project_reading_activity
+      WHERE receipt_id=$1 AND stage='a1_ocr' ORDER BY id DESC LIMIT 1`,[next.receiptId]);
+    assert.deepEqual(unknown,[{status:'unknown',reason:'provider_timeout_outcome_unknown'}]);
   } finally {
     if (previousEnabled === undefined) delete process.env.FACADE_SCENARIO_ONE_ENABLED;
     else process.env.FACADE_SCENARIO_ONE_ENABLED = previousEnabled;

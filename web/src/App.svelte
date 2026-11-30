@@ -9,6 +9,7 @@
   import { IntakeTransfers, setIntakeTransfers } from './lib/intake-transfers';
   import Projects from './screens/Projects.svelte';
   import Workspace from './screens/Workspace.svelte';
+  import ActivityJournal from './screens/ActivityJournal.svelte';
   import Administration from './screens/Administration.svelte';
   import Operator from './screens/Operator.svelte';
 
@@ -352,6 +353,8 @@
           {/key}
         {:else if route.page === 'admin' && session.actions?.includes('organization:admin')}
           <Administration {api} />
+        {:else if route.page === 'journal' && session.actions?.includes('organization:admin')}
+          <ActivityJournal {api} />
         {:else if route.page === 'operator' && session.actions?.includes('operator:diagnose')}
           <Operator {api} {masked} />
         {:else}
