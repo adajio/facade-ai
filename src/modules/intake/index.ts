@@ -243,7 +243,7 @@ async function registerRoutes(app: FastifyInstance, storage: () => IntakeStorage
       for (const scopeId of input.scopeIds ?? []) {
         await requireAccess(tx, request, { projectId, scopeId, action: "project:engineer" });
       }
-      const declared = await declareOriginal(tx, storage(), input);
+      const declared = await declareOriginal(tx, storage(), { ...input, browserUpload: true });
       return { body: declared, status: 201, audit: { objectId: declared.uploadId } };
     });
     return reply.code(result.status).send(result.body);

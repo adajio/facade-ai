@@ -146,7 +146,10 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
   assert.equal(overlapping.length, 2);
   await postJson(`/uploads/${cancelled.uploadId}/cancel`);
   assert.deepEqual((await snapshot(scopeA)).holds.map((hold) => hold.id), [upload.holdId]);
-  const expired = await declare(await newReceipt(), { ...data, scopeIds: undefined });
+  const legacyReceipt = await newReceipt();
+  const expired = await transaction(db, tx => uploads.declareOriginal(tx, storage, {
+    ...data, projectId: project, receiptId: legacyReceipt.receiptId, scopeIds: undefined,
+  }));
   assert.equal((await snapshot(scopeB)).holds[0].id, expired.holdId);
   const firstPart = pdf.subarray(0, partSize);
   const part = { number: 1, length: partSize, sha256: sha(firstPart) };
@@ -192,6 +195,24 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
   await expectResponse(await put(1, chunks[0], "0".repeat(64)), 422);
   assert.deepEqual((await (await get(u)).json()).parts, []);
 
+  const coords = { projectId: project, uploadId: upload.uploadId };
+  const blobKey = `originals/${project}/${upload.uploadId}`;
+  const interruptedPart = { ...storage, multipart: {
+    ...storage.multipart,
+    async write(...args) {
+      await storage.multipart.write(...args);
+      throw new Error("simulated lost part acknowledgement");
+    },
+  } };
+  await assert.rejects(uploads.writePart(db, interruptedPart, { ...coords, ...part },
+    Readable.from([firstPart])), /simulated lost part acknowledgement/);
+  const { rows: [afterPartLoss] } = await db.query(
+    "SELECT s3_multipart, s3_upload_id FROM intake_uploads WHERE id=$1", [upload.uploadId],
+  );
+  assert.equal(afterPartLoss.s3_multipart, true);
+  assert.ok(afterPartLoss.s3_upload_id);
+  assert.deepEqual((await (await get(u)).json()).parts, []);
+
   for (const [i, chunk] of chunks.entries()) {
     const x = await put(i + 1, chunk);
     await expectResponse(x, 200);
@@ -200,14 +221,19 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
   await expectResponse(await put(1, chunks[0]), 200);
   await expectResponse(await put(1, Buffer.alloc(partSize)), 409);
   assert.equal((await (await get(u)).json()).confirmedBytes, pdf.length);
+  const { rows: [confirmed] } = await db.query(
+    `SELECT s3_upload_id,
+       (SELECT count(*)::int FROM intake_parts WHERE upload_id=$1 AND s3_etag IS NOT NULL) AS stored
+       FROM intake_uploads WHERE id=$1`, [upload.uploadId],
+  );
+  assert.deepEqual(confirmed, { s3_upload_id: afterPartLoss.s3_upload_id, stored: chunks.length });
+  await assert.rejects(access(partPath(storage, upload.uploadId, part)), { code: "ENOENT" });
+  assert.equal(await storage.objects.head(blobKey), undefined);
 
-  const coords = { projectId: project, uploadId: upload.uploadId };
-  const blobKey = `originals/${project}/${upload.uploadId}`;
-  // The write reaches S3 while the application sees an interrupted response.
-  const interruptedStore = { ...storage, objects: {
-    ...storage.objects,
-    async put(...args) {
-      await storage.objects.put(...args);
+  const interruptedStore = { ...storage, multipart: {
+    ...storage.multipart,
+    async complete(...args) {
+      await storage.multipart.complete(...args);
       throw new Error("simulated lost S3 acknowledgement");
     },
   } };
@@ -270,6 +296,23 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
   const publicBlob = await fetch(`${process.env.FACADE_S3_ENDPOINT}/${process.env.FACADE_S3_BUCKET}/${blobKey}`);
   assert.ok([401, 403, 404].includes(publicBlob.status), "Bucket must reject unsigned reads");
   await publicBlob.arrayBuffer();
+
+  await t.test("rejects a multipart original with the wrong full SHA-256", async () => {
+    const badReceipt = await newReceipt();
+    const bad = await declare(badReceipt, { relativePath: "wrong-hash.pdf", size: sourcePdf.length, sha256: "0".repeat(64) });
+    const input = { projectId: project, uploadId: bad.uploadId };
+    await uploads.writePart(db, storage, { ...input, number: 1, length: sourcePdf.length, sha256: sha(sourcePdf) },
+      Readable.from([sourcePdf]));
+    await assert.rejects(uploads.prepareOriginal(db, storage, input), { code: "original_checksum_mismatch" });
+    const { rows: [state] } = await db.query(
+      `SELECT u.state, u.prepared_object_key, q.sealed_at FROM intake_uploads u
+         JOIN intake_receipts q ON q.id=u.receipt_id WHERE u.id=$1`, [bad.uploadId],
+    );
+    assert.deepEqual(state, { state: "uploading", prepared_object_key: null, sealed_at: null });
+    await postJson(`/uploads/${bad.uploadId}/cancel`);
+    await uploads.cleanIntakeUploads(db, storage);
+    assert.equal(await storage.objects.head(`originals/${project}/${bad.uploadId}`), undefined);
+  });
 
   const importCoords = { projectId: project, receiptId: importReceipt.receiptId, importId: secondImport.importId };
   await postJson(`/receipts/${importReceipt.receiptId}/seal`);
