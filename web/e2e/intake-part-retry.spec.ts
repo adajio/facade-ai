@@ -11,7 +11,7 @@ function fixture(put: (signal: AbortSignal, upload: Upload) => Promise<Response>
   const upload: Upload = {
     uploadId: 'upload', occurrenceId: 'item', status: 'uploading',
     size: 4, sha256: checksum('ABCD'), partSize: 2,
-    expiresAt: '2026-12-09T14:28:00Z', confirmedBytes: 2,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), confirmedBytes: 2,
     parts: [{ number: 1, offset: 0, length: 2, sha256: checksum('AB') }],
   };
   const api = new Api(() => {});
@@ -98,4 +98,40 @@ test('Загрузчик сверяет часть на сервере посл�
   expect(run.sent).toHaveLength(1);
   expect(run.completed()).toBe(1);
   expect(run.progress.map(({ bytes }) => bytes)).toEqual([2, 4, 4]);
+});
+
+test('После обрыва на части 56 загрузка дожидается связи и сохраняет первые 55 частей', async () => {
+  const bytes = 'A'.repeat(60);
+  const selected = new File([bytes], 'large.zip');
+  const upload: Upload = {
+    uploadId: 'upload', occurrenceId: 'item', status: 'uploading',
+    size: bytes.length, sha256: checksum(bytes), partSize: 1,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), confirmedBytes: 55,
+    parts: Array.from({ length: 55 }, (_, offset) => ({ number: offset + 1, offset, length: 1, sha256: checksum('A') })),
+  };
+  const api = new Api(() => {});
+  const requested: number[] = [];
+  const phases = new Set<string>();
+  api.json = async <T>() => upload as T;
+  api.response = async path => {
+    const number = Number(path.split('/').at(-1));
+    requested.push(number);
+    if (requested.length <= 4) throw new TypeError('Connection interrupted');
+    return new Response();
+  };
+  api.mutate = async <T>() => ({} as T);
+  const keepAlive = setTimeout(() => {}, 2_000);
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = milliseconds => timeout(milliseconds >= 180_000 ? milliseconds : Math.min(milliseconds, 8));
+  try {
+    await sendFile({
+      api, commands: new Commands(() => api), receiptId: 'receipt', file: selected, previous: upload,
+      checksum: upload.sha256, signal: timeout(2_000), onProgress: ({ phase }) => phases.add(phase), remember: () => {},
+    });
+  } finally {
+    clearTimeout(keepAlive);
+    AbortSignal.timeout = timeout;
+  }
+  expect(requested).toEqual([56, 56, 56, 56, 56, 57, 58, 59, 60]);
+  expect(phases.has('waiting')).toBeTruthy();
 });

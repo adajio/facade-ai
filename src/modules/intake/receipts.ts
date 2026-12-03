@@ -4,7 +4,7 @@ import { lockProjectScopes } from "../access/commands.js";
 import { conflict, invalid, notFound } from "./errors.js";
 import { appendIntakeEvent, closeEmptyHold, createHold, lockIntakeProject } from "./gate.js";
 import { parseScopeIds, uuid } from "./inputs.js";
-import { acceptManifestInput, closeDeclaredReceipt, manifestProjection } from "./manifest.js";
+import { acceptManifestInput, closeDeclaredReceipt, finalizationProjection, manifestProjection } from "./manifest.js";
 import type { ManifestMode } from "./manifest.js";
 
 type Receipt = {
@@ -242,6 +242,7 @@ export async function getInventory(db: Pool | PoolClient, input: ReceiptContext)
                SELECT jsonb_agg(jsonb_build_object(
                  'uploadId', u.id, 'occurrenceId', u.occurrence_id, 'status', u.state,
                  'size', u.size, 'sha256', u.sha256, 'partSize', u.part_size, 'expiresAt', u.expires_at,
+                 'finalization', ${finalizationProjection},
                  'confirmedBytes', COALESCE((SELECT SUM(length) FROM intake_parts WHERE upload_id = u.id), 0)
                ) ORDER BY u.created_at, u.id) FROM intake_uploads u WHERE u.receipt_id = r.id
             ), '[]') AS uploads,

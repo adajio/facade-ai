@@ -13,14 +13,14 @@ import { checksum, parseMediaType, parsePath, parseScopeIds, parseSize, uuid } f
 import { parseExclusionReason, parseManifestItems, parseManifestMode, parseManifestVersion } from "./manifest.js";
 import { appendManifestItems, excludeManifestItem, retryManifestLink, startManifestUpload, storeManifestItems } from "./manifest-commands.js";
 import { analysisOptions, createReceipt, getInventory, listReceipts, sealReceipt } from "./receipts.js";
-import { cleanIntakeUploads, declareOriginal, getUpload, prepareOriginal, publishPreparedOriginal, retireUpload, writePart } from "./uploads.js";
+import { cleanIntakeUploads, declareOriginal, getUpload, prepareOriginal, publishPreparedOriginal, queueIntakeFinalization, retireUpload, writePart } from "./uploads.js";
 
 export { createIntakeStorage } from "./blob.js";
 export type { IntakeStorage, ObjectStore } from "./blob.js";
 export { openOriginal } from "./content.js";
 export { getIntakeGate, lockIntakeProject, resolveIntakeHold } from "./gate.js";
 export { cancelImport, completeOccurrenceInventory, declareImport, updateImport } from "./receipts.js";
-export { cleanIntakeUploads, declareOriginal, finalizeOriginal, intakeUnwrittenBytes, lockDiskReservations, writePart } from "./uploads.js";
+export { cleanIntakeUploads, declareOriginal, finalizeOriginal, intakeUnwrittenBytes, lockDiskReservations, processNextIntakeFinalization, writePart } from "./uploads.js";
 
 function parameters(request: FastifyRequest): Record<string, string> {
   return request.params as Record<string, string>;
@@ -266,9 +266,25 @@ async function registerRoutes(app: FastifyInstance, storage: () => IntakeStorage
     const number = integer(parameters(request).number, "invalid_part_number");
     const length = integer(headers["content-length"], "invalid_part_length");
     const sha256 = checksum(headers["x-part-sha256"]);
+    const background = headers["x-upload-finalization"] === "background";
+    const actor = background ? await requireAccess(db, request, engineer(projectId)) : undefined;
     return await writePart(db, storage(), { projectId, uploadId, number, length, sha256 }, body, async (tx) => {
       await requireAccess(tx, request, engineer(projectId));
-    }, (bytes) => uploadPartBytesRead.set(request, bytes));
+    }, (bytes) => uploadPartBytesRead.set(request, bytes), actor?.userId);
+  });
+
+  app.post("/api/uploads/:uploadId/finalize", async (request, reply) => {
+    const uploadId = uuid(parameters(request).uploadId);
+    await requireAccess(db, request, { action: "session" });
+    const projectId = await relatedProject(db, "intake_uploads", uploadId);
+    emptyBody(request);
+    const input = { projectId, uploadId };
+    const result = await executeCommand(db, request, {
+      operation: "intake.finalize", requirement: engineer(projectId), input,
+    }, async (tx, actor) => ({
+      body: await queueIntakeFinalization(tx, input, actor.userId), status: 202, audit: { objectId: uploadId },
+    }));
+    return reply.code(result.status).send(result.body);
   });
 
   app.post("/api/uploads/:uploadId/complete", async (request, reply) => {

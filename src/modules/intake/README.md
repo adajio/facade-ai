@@ -34,8 +34,9 @@
 | POST /projects/:projectId/receipts | `{source?: "upload" \| "import"}` → 201 `{receiptId, number, source, sealed, inventoryOpen}` |
 | GET /projects/:projectId/receipts?state=uploading | `{receipts, nextCursor}` для списка возобновляемых поступлений |
 | POST /receipts/:receiptId/uploads | `{relativePath, size, sha256, mediaType?, scopeIds?, replacesVersionId?}` → 201, тот же формат, что у GET загрузки |
-| GET /uploads/:uploadId | `{receiptId, occurrenceId, uploadId, holdId, status, size, sha256, partSize, expiresAt, parts, confirmedBytes}` |
-| PUT /uploads/:uploadId/parts/:number | Тело `application/octet-stream`, `Content-Length` и `X-Part-SHA256` → 200 `{number, offset, length, sha256}` |
+| GET /uploads/:uploadId | Подтверждённые части, срок докачки и `finalization: queued, waiting, failed или null`. `backgroundFinalization: true` объявляет поддержку фоновой проверки. |
+| PUT /uploads/:uploadId/parts/:number | Тело `application/octet-stream`, `Content-Length` и `X-Part-SHA256` → 200 `{number, offset, length, sha256}`. С `X-Upload-Finalization: background` последняя недостающая часть ставит проверку в очередь. |
+| POST /uploads/:uploadId/finalize | `{}` → 202. Ставит в очередь уже переданный файл, включая пустой, или повторно запускает остановленную проверку. |
 | POST /uploads/:uploadId/complete | `{}` → 200 `{receiptId, uploadId, occurrenceId, originalId, documentId, versionId, jobId, mediaType}` |
 | POST /uploads/:uploadId/cancel | `{}` → 200 `{uploadId, status}` |
 | POST /receipts/:receiptId/seal | `{}` → 200 `{receiptId, sealed}` |
@@ -43,6 +44,9 @@
 | GET /documents/:documentId/versions/:versionId/content | 200 или 206, `Accept-Ranges: bytes`, `Cache-Control: no-store`. Закрытые, открытые и суффиксные одиночные диапазоны. Неудовлетворимый диапазон — 416. |
 
 Запись требует сеанса, Origin и `X-CSRF-Token`. POST также требует `Idempotency-Key`. SHA-256 передаётся в hex. После обрыва браузер сверяет выбранный файл по размеру и хэшу и продолжает с карты подтверждений. `upload_busy` (409) при записи во время другой операции означает, что ту же команду можно повторить с тем же ключом. `part_conflict` (409) требует повторного чтения карты. `intake_disk_reserve` (429) допускает повтор декларации после освобождения ресурса. Просмотр PDF использует URL версии, возвращённой при публикации. Ссылка на объект S3 в UI отсутствует.
+
+Состояние фоновой проверки хранится в PostgreSQL ([миграция 46](../../../db/migrations/46_intake_background_finalization.sql)). Worker сверяет размер и SHA-256, сохраняет оригинал и публикует его штатной командой приёма. Действующие права инженера проверяются независимо от браузерной сессии. После перезапуска worker снова подбирает незавершённую работу. Разовое поступление закрывается после принятия всех объявленных входов.
+
 
 [Сценарий HTTP](intake.integration.test.mjs) работает на выделенной свежей БД и закрытом bucket со штатными командами доступа. Шаг 13 может воспроизвести в браузере последовательность декларации, обрыва, двух завершений, чтения Range и отзыва доступа. Из корня после сборки и загрузки окружения отдельной БД `step3` выполните `node --test src/modules/intake/intake.integration.test.mjs`. Сценарий сам применяет миграции 02, 03 и 10. `INTAKE_TEST_DIST` позволяет указать каталог изолированной сборки.
 
