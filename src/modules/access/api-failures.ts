@@ -47,6 +47,10 @@ export function recordApiFailures(app: FastifyInstance) {
       const actor = await readSession(app.db, request);
       const rawPart = (request.params as { number?: string } | undefined)?.number;
       const part = rawPart && /^\d{1,9}$/.test(rawPart) ? Number(rawPart) : null;
+      const rawAttempt = request.headers['x-upload-attempt'];
+      const attempt = part && typeof rawAttempt === 'string' && identifier.test(rawAttempt) ? rawAttempt : null;
+      const rawLength = request.headers['content-length'];
+      const expectedBytes = part && typeof rawLength === 'string' && /^\d{1,9}$/.test(rawLength) ? Number(rawLength) : null;
       await app.db.query(`WITH resource AS (
         SELECT p.id AS project_id, r.id AS receipt_id, u.id AS upload_id
         FROM (SELECT COALESCE($4::uuid,
@@ -62,8 +66,8 @@ export function recordApiFailures(app: FastifyInstance) {
       INSERT INTO access_audit(organization_id,actor_id,project_id,role,action,outcome,request_id,object_id,details)
       VALUES($1,$2,(SELECT project_id FROM resource),'user',$3,$8,$9,(SELECT upload_id FROM resource),
         jsonb_strip_nulls(jsonb_build_object('receiptId',(SELECT receipt_id FROM resource),
-          'httpStatus',$10::int,'part',$11::int)))`,
-      [actor.organizationId, actor.id, `http.${request.method} ${route}`, ...params(request), code, request.id, status, part]);
+          'httpStatus',$10::int,'part',$11::int,'uploadAttempt',$12::uuid,'expectedBytes',$13::int)))`,
+      [actor.organizationId, actor.id, `http.${request.method} ${route}`, ...params(request), code, request.id, status, part, attempt, expectedBytes]);
     } catch (error) {
       if (!(error instanceof AccessError)) {
         request.log.warn({ code, route, status }, 'Activity journal could not persist request failure');

@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { type Commands } from './commands';
-import { type Api, id } from './http';
+import { ApiError, type Api, id } from './http';
 
 export function analysisScenarioLabel(scenario: 1 | 2): string {
   return scenario === 1 ? 'Сценарий A1' : 'Сценарий A2';
@@ -49,7 +49,7 @@ export type Capabilities = {
   partSize?: number; maxReceiptBytes?: number; uploadTtlSeconds?: number;
   archiveFormats?: string[]; archiveIsolationConfigured?: boolean; channels?: string[];
 };
-export type UploadProgress = (value: { phase: 'hashing' | 'transfer' | 'finalizing'; bytes: number; total: number }) => void;
+export type UploadProgress = (value: { phase: 'hashing' | 'transfer' | 'retrying' | 'finalizing'; bytes: number; total: number }) => void;
 
 export function receiptPath(receiptId: string) {
   return '/api/receipts/' + id(receiptId);
@@ -70,6 +70,61 @@ export async function fileChecksum(file: Blob, signal: AbortSignal, onProgress: 
   }
   signal.throwIfAborted();
   return bytesToHex(hash.digest());
+}
+
+const partRetryLimit = 3;
+const transientUploadStatuses = [408, 502, 503, 504];
+
+function samePart(server: Part, expected: Part) {
+  return server.number === expected.number && server.offset === expected.offset
+    && server.length === expected.length && server.sha256 === expected.sha256;
+}
+
+function transientUploadError(error: unknown) {
+  return error instanceof ApiError
+    ? transientUploadStatuses.includes(error.status) || (error.status === 409 && error.code === 'upload_busy')
+    : error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError');
+}
+
+async function sendPart(
+  api: Api, path: string, expected: Part, piece: Blob, signal: AbortSignal, onRetry: () => void,
+) {
+  // Allow for slow uplinks. The server identifies a part by upload ID, number and checksum.
+  const timeout = Math.max(180_000, 30_000 + Math.ceil(piece.size / (32 * 1024)) * 1_000);
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted();
+    const attemptId = crypto.randomUUID();
+    try {
+      await api.response(path + '/parts/' + expected.number, {
+        method: 'PUT', body: piece, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Part-SHA256': expected.sha256,
+          'X-Upload-Attempt': attemptId },
+      });
+      return;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!transientUploadError(error)) throw error;
+      let status: Upload | undefined;
+      try {
+        status = await api.json<Upload>(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) });
+      } catch (statusError) {
+        signal.throwIfAborted();
+        if (!transientUploadError(statusError)) throw statusError;
+      }
+      const saved = status?.parts?.find(part => part.number === expected.number);
+      if (saved) {
+        if (!samePart(saved, expected)) throw new Error('Подтверждённая часть не совпадает с выбранным файлом.');
+        return;
+      }
+      if (status && status.status !== 'uploading') throw new Error('Передача в этом состоянии недоступна.');
+      if (attempt === partRetryLimit) {
+        throw new Error(`Сервер не подтвердил часть №${expected.number}. Подтверждённые части сохранены. Продолжите передачу из описи. Код попытки: ${attemptId}.`, { cause: error });
+      }
+      onRetry();
+      const wait = AbortSignal.any([signal, AbortSignal.timeout(attempt * 1_000)]);
+      if (!wait.aborted) await new Promise<void>((resolve) => wait.addEventListener('abort', () => resolve(), { once: true }));
+    }
+  }
 }
 
 export async function sendFile(options: {
@@ -106,17 +161,16 @@ export async function sendFile(options: {
     const length = Math.min(confirmed.partSize, file.size - offset);
     const piece = file.slice(offset, offset + length);
     const partHash = bytesToHex(sha256(new Uint8Array(await piece.arrayBuffer())));
+    const expected = { number, offset, length, sha256: partHash };
     const existing = parts.get(number);
     if (existing) {
-      if (existing.offset !== offset || existing.length !== length || existing.sha256 !== partHash) {
+      if (!samePart(existing, expected)) {
         throw new Error('Подтверждённая часть не совпадает с выбранным файлом.');
       }
       continue;
     }
-    await api.response(path + '/parts/' + number, {
-      method: 'PUT', body: piece, signal,
-      headers: { 'Content-Type': 'application/octet-stream', 'X-Part-SHA256': partHash },
-    });
+    await sendPart(api, path, expected, piece, signal, () =>
+      onProgress({ phase: 'retrying', bytes: transferred, total: file.size }));
     transferred += length;
     onProgress({ phase: 'transfer', bytes: transferred, total: file.size });
   }
