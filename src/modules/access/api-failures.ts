@@ -5,6 +5,8 @@ import { AccessError } from './errors.js';
 type Failure = { code: string; route: string; status: number };
 const identifier = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+export const uploadPartBytesRead = new WeakMap<FastifyRequest, number>();
+
 function params(request: FastifyRequest) {
   const values = (request.params ?? {}) as Record<string, unknown>;
   return ['projectId', 'receiptId', 'uploadId', 'versionId'].map((key) => {
@@ -66,8 +68,8 @@ export function recordApiFailures(app: FastifyInstance) {
       INSERT INTO access_audit(organization_id,actor_id,project_id,role,action,outcome,request_id,object_id,details)
       VALUES($1,$2,(SELECT project_id FROM resource),'user',$3,$8,$9,(SELECT upload_id FROM resource),
         jsonb_strip_nulls(jsonb_build_object('receiptId',(SELECT receipt_id FROM resource),
-          'httpStatus',$10::int,'part',$11::int,'uploadAttempt',$12::uuid,'expectedBytes',$13::int)))`,
-      [actor.organizationId, actor.id, `http.${request.method} ${route}`, ...params(request), code, request.id, status, part, attempt, expectedBytes]);
+          'httpStatus',$10::int,'part',$11::int,'uploadAttempt',$12::uuid,'expectedBytes',$13::int,'readBytes',$14::int)))`,
+      [actor.organizationId, actor.id, `http.${request.method} ${route}`, ...params(request), code, request.id, status, part, attempt, expectedBytes, uploadPartBytesRead.get(request) ?? null]);
     } catch (error) {
       if (!(error instanceof AccessError)) {
         request.log.warn({ code, route, status }, 'Activity journal could not persist request failure');
