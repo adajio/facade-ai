@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from "pg";
 import { requireAccess, requireMutationProtection } from "../access/auth.js";
 import type { AccessRequirement } from "../access/auth.js";
 import { executeCommand } from "../access/commands.js";
+import { uploadPartBytesRead } from "../access/api-failures.js";
 import { createIntakeStorage, MAX_RECEIPT_BYTES } from "./blob.js";
 import type { IntakeStorage } from "./blob.js";
 import { getOriginal, parseRange } from "./content.js";
@@ -267,7 +268,7 @@ async function registerRoutes(app: FastifyInstance, storage: () => IntakeStorage
     const sha256 = checksum(headers["x-part-sha256"]);
     return await writePart(db, storage(), { projectId, uploadId, number, length, sha256 }, body, async (tx) => {
       await requireAccess(tx, request, engineer(projectId));
-    });
+    }, (bytes) => uploadPartBytesRead.set(request, bytes));
   });
 
   app.post("/api/uploads/:uploadId/complete", async (request, reply) => {

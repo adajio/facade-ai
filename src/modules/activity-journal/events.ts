@@ -31,6 +31,9 @@ type JournalEvent = Cursor & {
   history: string | null;
   part: number | null;
   size: number | null;
+  uploadAttempt: string | null;
+  readBytes: number | null;
+  expectedBytes: number | null;
 };
 
 const statesWithIssues = "'failed','rejected','unknown','limited','partial','held','waiting','final_refusal','expired','paused'";
@@ -47,7 +50,14 @@ const events = `WITH events AS NOT MATERIALIZED (
          THEN (a.details->>'httpStatus')::int END AS http_status,
     NULL::text AS history,
     CASE WHEN a.action LIKE 'http.%' AND jsonb_typeof(a.details->'part')='number'
-         THEN (a.details->>'part')::int END AS part, NULL::int AS size
+         THEN (a.details->>'part')::int END AS part, NULL::int AS size,
+    CASE WHEN a.action='http.PUT /api/uploads/:uploadId/parts/:number'
+          AND a.details->>'uploadAttempt' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+         THEN a.details->>'uploadAttempt' END AS upload_attempt,
+    CASE WHEN a.action='http.PUT /api/uploads/:uploadId/parts/:number' AND a.details->>'readBytes' ~ '^[0-9]{1,9}$'
+         THEN (a.details->>'readBytes')::int END AS read_bytes,
+    CASE WHEN a.action='http.PUT /api/uploads/:uploadId/parts/:number' AND a.details->>'expectedBytes' ~ '^[0-9]{1,9}$'
+         THEN (a.details->>'expectedBytes')::int END AS expected_bytes
   FROM access_audit a
   LEFT JOIN users user_account ON user_account.id=a.actor_id AND user_account.organization_id=a.organization_id
   LEFT JOIN intake_uploads upload ON upload.project_id=a.project_id AND upload.id=a.object_id
@@ -65,7 +75,7 @@ const events = `WITH events AS NOT MATERIALIZED (
   SELECT i.created_at, 'intake', i.id, i.project_id, i.receipt_id, NULL, i.type,
     coalesce(i.data->>'status','ok'), ${code("i.data->>'reason'")},
     coalesce(i.data->>'status' IN (${statesWithIssues}),false) OR i.type='intake.upload_expired',
-    NULL, coalesce(u.id,v.id), NULL, NULL, NULL, NULL
+    NULL, coalesce(u.id,v.id), NULL, NULL, NULL, NULL, NULL, NULL, NULL
   FROM intake_events i JOIN projects p ON p.id=i.project_id
   LEFT JOIN intake_uploads u ON u.project_id=i.project_id AND u.id::text=i.data->>'uploadId'
   LEFT JOIN intake_document_versions v ON v.project_id=i.project_id AND v.id::text=i.data->>'versionId'
@@ -83,7 +93,7 @@ const events = `WITH events AS NOT MATERIALIZED (
     CASE WHEN a.fields->>'history' IN ('stored','state_at_install','last_recorded_state')
          THEN a.fields->>'history' END,
     CASE WHEN a.stage='upload_part' THEN (a.fields->>'part')::int END,
-    CASE WHEN a.stage='upload_part' THEN (a.fields->>'size')::int END
+    CASE WHEN a.stage='upload_part' THEN (a.fields->>'size')::int END, NULL, NULL, NULL
   FROM project_reading_activity a JOIN projects p ON p.id=a.project_id
   WHERE a.event_time >= $2 AND a.event_time < $3 AND ($1::uuid IS NULL OR p.organization_id=$1)
 ), filtered AS NOT MATERIALIZED (
@@ -103,7 +113,8 @@ export async function readEvents(db: Pool | PoolClient, filter: JournalFilter, l
       event.project_id AS "projectId", project.name AS "projectName",
       event.receipt_id AS "receiptId", receipt.number::text AS "receiptNumber",
       event.actor, event.action, event.status, event.reason, event.issue, event.request_id AS "requestId",
-      event.object_id AS "objectId", event.http_status AS "httpStatus", event.history, event.part, event.size
+      event.object_id AS "objectId", event.http_status AS "httpStatus", event.history, event.part, event.size,
+      event.upload_attempt AS "uploadAttempt", event.read_bytes AS "readBytes", event.expected_bytes AS "expectedBytes"
     FROM (
       SELECT * FROM filtered
       WHERE ($7::timestamptz IS NULL OR (stamp,source,id) < ($7::timestamptz,$8::text,$9::bigint))

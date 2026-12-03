@@ -147,6 +147,7 @@ export async function verifyPart(
   input: Readable,
   identity: ObjectIdentity,
   save: boolean,
+  onBytesRead?: (size: number) => void,
 ): Promise<void> {
   const dir = join(storage.stagingDir, uploadId);
   const hash = createHash("sha256");
@@ -154,6 +155,7 @@ export async function verifyPart(
   const verify = async function* (stream: AsyncIterable<Buffer>) {
     for await (const chunk of stream) {
       size += chunk.length;
+      onBytesRead?.(size);
       if (size > identity.size) {
         throw new IntakeError(422, "part_length_mismatch", "Part exceeds its declared length");
       }

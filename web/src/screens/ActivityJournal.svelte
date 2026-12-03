@@ -10,6 +10,7 @@
     receiptNumber: string | null; action: string; status: string; reason: string | null;
     issue: boolean; requestId: string | null; objectId: string | null;
     httpStatus: number | null; history: string | null; part: number | null; size: number | null;
+    uploadAttempt?: string | null; readBytes?: number | null; expectedBytes?: number | null;
   };
   type Page = { events: Event[]; nextCursor?: string; from: string; to: string };
   let { api }: { api: Api } = $props();
@@ -55,6 +56,8 @@
     paused: 'Приостановлено', cancelled: 'Отменено',
   };
   const reasons: Record<string, string> = {
+    reader_resource_wait: 'Ожидает освобождения обработчика.',
+    dwg_converter_unavailable: 'Ожидает готовности конвертера DWG.',
     upload_connection_interrupted: 'Соединение прервалось до завершения передачи части файла.',
     part_length_mismatch: 'Размер части не совпал с объявленным размером загрузки.',
     upload_expired: 'Срок загрузки истёк.',
@@ -157,11 +160,14 @@
                 <strong class:attention={event.issue}>{statuses[event.status] ?? event.status}</strong>
                 {#if event.part !== null}<small>Часть №{event.part}{event.size !== null ? ' · ' + bytes(event.size) : ''}</small>{/if}
                 {#if event.reason}<small>{reasons[event.reason] ?? event.reason}</small>{/if}
-                {#if event.httpStatus || event.requestId || event.objectId || (event.reason && reasons[event.reason]) || event.history}
+                {#if event.httpStatus || event.requestId || event.uploadAttempt || event.objectId || (event.reason && reasons[event.reason]) || event.history}
                   <details><summary>Подробности</summary>
                     {#if event.reason}<small>Код · {event.reason}</small>{/if}
                     {#if event.httpStatus}<small>HTTP {event.httpStatus}</small>{/if}
                     {#if event.requestId}<small>Запрос · {event.requestId}</small>{/if}
+                    {#if event.uploadAttempt}<small>Попытка загрузки · {event.uploadAttempt}</small>{/if}
+                    {#if event.readBytes != null}<small>Прочитано {bytes(event.readBytes)}{event.expectedBytes != null ? ' из ' + bytes(event.expectedBytes) : ''}</small>
+                    {:else if event.expectedBytes != null}<small>Ожидалось {bytes(event.expectedBytes)}</small>{/if}
                     {#if event.objectId}<small>Объект · {event.objectId}</small>{/if}
                     {#if event.history}<small>Восстановлено из сохранённых записей</small>{/if}
                   </details>

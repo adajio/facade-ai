@@ -276,7 +276,7 @@ export type CheckUploadAccess = (db: PoolClient) => Promise<void>;
 export async function writePart(
   db: Pool, storage: IntakeStorage,
   input: UploadContext & { number: number; length: number; sha256: string },
-  stream: Readable, authorize?: CheckUploadAccess,
+  stream: Readable, authorize?: CheckUploadAccess, onBytesRead?: (size: number) => void,
 ) {
   const { uploadId, number, length } = input;
   const sha256 = checksum(input.sha256);
@@ -296,7 +296,7 @@ export async function writePart(
     );
     if (previous && previous.sha256 !== sha256) conflict("part_conflict", "This part already has a different SHA-256");
     if (!previous && upload.state === "complete") conflict("upload_closed", "Upload no longer accepts bytes");
-    await verifyPart(storage, uploadId, number, addAbortSignal(signal, stream), { size: length, sha256 }, !previous);
+    await verifyPart(storage, uploadId, number, addAbortSignal(signal, stream), { size: length, sha256 }, !previous, onBytesRead);
     if (!previous) {
       await authorize?.(tx);
       await tx.query(
