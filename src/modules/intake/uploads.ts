@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open } from "node:fs/promises";
 import { addAbortSignal } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Readable } from "node:stream";
@@ -11,7 +10,7 @@ import { confirmedWordPackageMime } from "../imports/policy.js";
 import { queueArchive } from "../imports/archive-queue.js";
 import { importScratchUnwrittenBytes } from "../imports/reserve.js";
 import {
-  freeBytes, MAX_RECEIPT_BYTES, partPath, partsStream, removeParts, verifyOriginal, verifyPart,
+  freeBytes, MAX_RECEIPT_BYTES, MIN_S3_PART_SIZE, partsStream, removeParts, verifyOriginal, verifyPart, withVerifiedPart,
 } from "./blob.js";
 import type { IntakeStorage } from "./blob.js";
 import { conflict, IntakeError, invalid, notFound } from "./errors.js";
@@ -44,9 +43,12 @@ type UploadRow = {
   finalize_actor_id: string | null;
   finalize_after: Date | null;
   finalize_error: string | null;
+  s3_multipart: boolean;
+  s3_upload_id: string | null;
 };
 
 type Part = { number: number; offset: number; length: number; sha256: string };
+type StoredPart = Part & { s3Etag: string | null };
 export type DeclareOriginalInput = ReceiptContext & {
   uploadId?: string;
   manifestItemId?: string;
@@ -58,6 +60,7 @@ export type DeclareOriginalInput = ReceiptContext & {
   replacesVersionId?: string;
   parentOccurrenceId?: string;
   importId?: string;
+  browserUpload?: boolean;
 };
 
 export function normalizeDeclaration(input: DeclareOriginalInput) {
@@ -84,7 +87,7 @@ export async function intakeUnwrittenBytes(tx: PoolClient): Promise<bigint> {
     `SELECT COALESCE(SUM(2 * u.size - COALESCE(p.bytes, 0)), 0) AS bytes
        FROM intake_uploads u LEFT JOIN (
           SELECT upload_id, SUM(length) AS bytes FROM intake_parts GROUP BY upload_id
-       ) p ON p.upload_id = u.id WHERE u.state = 'uploading'`,
+       ) p ON p.upload_id = u.id WHERE u.state = 'uploading' AND NOT u.s3_multipart`,
   );
   return BigInt(bytes);
 }
@@ -151,17 +154,20 @@ export async function declareOriginal(tx: PoolClient, storage: IntakeStorage, in
       throw new IntakeError(413, "receipt_size_limit", "Receipt exceeds the byte limit");
     }
   }
-  await lockDiskReservations(tx);
-  const { rows: [{ present }] } = await tx.query<{ present: boolean }>(
-    "SELECT to_regclass('import_scratch_reservations') IS NOT NULL AS present",
-  );
-  const scratch = present ? await importScratchUnwrittenBytes(tx) : 0n;
-  const unwritten = await intakeUnwrittenBytes(tx);
-  // Confirming bytes can lower outstanding reservations while the file is being written.
-  // Read reservations before sampling physical free bytes to stay conservative.
-  const free = await freeBytes(storage);
-  if (free < BigInt(storage.diskGuardBytes) + 2n * BigInt(size) + unwritten + scratch) {
-    throw new IntakeError(429, "intake_disk_reserve", "Disk capacity is temporarily reserved");
+  // Existing local uploads and installations configured below S3's minimum keep their protocol.
+  const s3Multipart = input.browserUpload === true && storage.partSize >= MIN_S3_PART_SIZE;
+  if (!s3Multipart) {
+    await lockDiskReservations(tx);
+    const { rows: [{ present }] } = await tx.query<{ present: boolean }>(
+      "SELECT to_regclass('import_scratch_reservations') IS NOT NULL AS present",
+    );
+    const scratch = present ? await importScratchUnwrittenBytes(tx) : 0n;
+    const unwritten = await intakeUnwrittenBytes(tx);
+    // Read outstanding reservations before sampling physical free bytes.
+    const free = await freeBytes(storage);
+    if (free < BigInt(storage.diskGuardBytes) + 2n * BigInt(size) + unwritten + scratch) {
+      throw new IntakeError(429, "intake_disk_reserve", "Disk capacity is temporarily reserved");
+    }
   }
   const hold = importId || parentOccurrenceId
     ? null
@@ -173,11 +179,11 @@ export async function declareOriginal(tx: PoolClient, storage: IntakeStorage, in
   );
   const { rows: [upload] } = await tx.query<UploadRow>(
     `INSERT INTO intake_uploads (id, project_id, receipt_id, occurrence_id, hold_id, replaces_version_id,
-         size, sha256, part_size, declaration_hash, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + $11 * interval '1 second')
+         size, sha256, part_size, declaration_hash, expires_at, s3_multipart)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + $11 * interval '1 second', $12)
      RETURNING *`,
     [uploadId, projectId, receiptId, occurrenceId, hold?.id ?? null, replacesVersionId, size, sha256, storage.partSize,
-      declarationHash, storage.ttlSeconds],
+      declarationHash, storage.ttlSeconds, s3Multipart],
   );
   await appendIntakeEvent(tx, projectId, receiptId, "intake.upload_declared", { uploadId, occurrenceId });
   return await uploadView(tx, upload);
@@ -191,9 +197,10 @@ async function readUpload(db: Queryable, input: UploadContext): Promise<UploadRo
   return row;
 }
 
-async function readParts(db: Queryable, uploadId: string): Promise<Part[]> {
-  const { rows } = await db.query<Omit<Part, "offset"> & { offset: string }>(
-    `SELECT number, byte_offset AS "offset", length, sha256 FROM intake_parts WHERE upload_id = $1 ORDER BY number`,
+async function readParts(db: Queryable, uploadId: string): Promise<StoredPart[]> {
+  const { rows } = await db.query<Omit<StoredPart, "offset"> & { offset: string }>(
+    `SELECT number, byte_offset AS "offset", length, sha256, s3_etag AS "s3Etag"
+       FROM intake_parts WHERE upload_id = $1 ORDER BY number`,
     [uploadId],
   );
   return rows.map((row) => ({ ...row, offset: Number(row.offset) }));
@@ -215,7 +222,7 @@ async function uploadView(db: Queryable, upload: UploadRow) {
     sha256: upload.sha256,
     partSize: upload.part_size,
     expiresAt: upload.expires_at,
-    parts,
+    parts: parts.map(({ number, offset, length, sha256 }) => ({ number, offset, length, sha256 })),
     confirmedBytes: parts.reduce((total, part) => total + part.length, 0),
   };
 }
@@ -227,6 +234,7 @@ export async function getUpload(db: Queryable, input: UploadContext) {
 }
 
 const uploadLock = "hashtextextended('intake/upload/' || $1::text, 0)";
+const partStorageTimeout = 180_000;
 
 type UploadOperation<T> = (tx: PoolClient, signal: AbortSignal) => Promise<T>;
 
@@ -303,13 +311,30 @@ export async function writePart(
     );
     if (previous && previous.sha256 !== sha256) conflict("part_conflict", "This part already has a different SHA-256");
     if (!previous && upload.state === "complete") conflict("upload_closed", "Upload no longer accepts bytes");
-    await verifyPart(storage, uploadId, number, addAbortSignal(signal, stream), { size: length, sha256 }, !previous, onBytesRead);
+    const inputStream = addAbortSignal(signal, stream);
+    const identity = { size: length, sha256 };
+    let s3Etag: string | null = null;
+    if (upload.s3_multipart && !previous) {
+      s3Etag = await withVerifiedPart(inputStream, identity, onBytesRead, async (body) => {
+        const key = objectKey(upload);
+        const storageSignal = AbortSignal.any([signal, AbortSignal.timeout(partStorageTimeout)]);
+        let session = upload.s3_upload_id;
+        if (!session) {
+          session = await storage.multipart.start(key, { size, sha256: upload.sha256 }, storageSignal);
+          // Persist the S3 session before sending any parts. The session-level lock serializes retries.
+          await tx.query("UPDATE intake_uploads SET s3_upload_id=$2 WHERE id=$1", [uploadId, session]);
+        }
+        return await storage.multipart.write(key, session, number, body, storageSignal);
+      });
+    } else {
+      await verifyPart(storage, uploadId, number, inputStream, identity, !previous, onBytesRead);
+    }
     if (!previous) {
       await authorize?.(tx);
       await tx.query(
         `WITH confirmed AS (
-          INSERT INTO intake_parts (upload_id, number, byte_offset, length, sha256)
-          VALUES ($1, $2, $3, $4, $5) RETURNING upload_id, number, length
+          INSERT INTO intake_parts (upload_id, number, byte_offset, length, sha256, s3_etag)
+          VALUES ($1, $2, $3, $4, $5, $9) RETURNING upload_id, number, length
         ), enqueued AS (
           UPDATE intake_uploads SET finalize_actor_id = $8, finalize_after = statement_timestamp()
            WHERE id = $1 AND $8::uuid IS NOT NULL AND finalize_actor_id IS NULL
@@ -320,22 +345,14 @@ export async function writePart(
         SELECT $6,$7,'upload_part','completed',upload_id||':'||number,
           jsonb_build_object('uploadId',upload_id,'part',number,'size',length)
         FROM confirmed`,
-        [uploadId, number, offset, length, sha256, upload.project_id, upload.receipt_id, finalizeActorId ?? null],
+        [uploadId, number, offset, length, sha256, upload.project_id, upload.receipt_id, finalizeActorId ?? null, s3Etag],
       );
     }
     return { number, offset, length, sha256 };
   });
 }
 
-async function detectMediaType(storage: IntakeStorage, uploadId: string, part?: Part): Promise<string> {
-  if (!part) return "application/octet-stream";
-  const header = Buffer.alloc(Math.min(1024, part.length));
-  const file = await open(partPath(storage, uploadId, part), "r");
-  try {
-    await file.read(header);
-  } finally {
-    await file.close();
-  }
+function detectMediaType(header: Buffer): string {
   if (header.subarray(0, 5).toString("ascii") === "%PDF-") return "application/pdf";
   if (header.subarray(0, 4).toString("hex") === "504b0304" || header.subarray(0, 4).toString("hex") === "504b0506") {
     return "application/zip";
@@ -346,11 +363,11 @@ async function detectMediaType(storage: IntakeStorage, uploadId: string, part?: 
 }
 
 /** Distinguish a Word OPC package from an actual ZIP with a misleading .doc name. */
-export async function classifyDocZip(path: string, mediaType: string, size: number, bytes: () => Readable): Promise<string> {
+export async function classifyDocZip(path: string, mediaType: string, size: number, bytes: () => Readable | Promise<Readable>): Promise<string> {
   if (mediaType !== "application/zip" || !/\.doc$/i.test(path)) return mediaType;
   if (size > inputLimit) return mediaType;
   const chunks: Buffer[] = [];
-  for await (const chunk of bytes()) chunks.push(Buffer.from(chunk));
+  for await (const chunk of await bytes()) chunks.push(Buffer.from(chunk));
   const input = Buffer.concat(chunks);
   if (input.length !== size) throw new Error("Word package input length changed");
   try {
@@ -386,10 +403,66 @@ type Prepared = {
   uploadId: string; projectId: string; sha256: string; size: number; objectKey: string; mediaType: string;
 };
 
+function confirmStoredIdentity(
+  object: { size: number; sha256: string } | undefined,
+  identity: { size: number; sha256: string },
+) {
+  if (object?.size !== identity.size || object.sha256 !== identity.sha256) {
+    throw new IntakeError(424, "original_storage_mismatch", "Stored object was not confirmed");
+  }
+}
+
+async function prepareMultipartOriginal(storage: IntakeStorage, upload: UploadRow, parts: StoredPart[], signal: AbortSignal) {
+  const key = objectKey(upload);
+  const identity = { size: Number(upload.size), sha256: upload.sha256 };
+  let object = await storage.objects.head(key);
+  // The object can exist after a lost response to CompleteMultipartUpload.
+  if (!object) {
+    if (identity.size === 0) {
+      await storage.objects.put(key, identity, partsStream(storage, upload.id, []));
+    } else {
+      if (!upload.s3_upload_id) throw new Error("Missing S3 upload session for confirmed parts");
+      await storage.multipart.complete(key, upload.s3_upload_id, parts.map(part => {
+        if (!part.s3Etag) throw new Error("Missing S3 identity for a confirmed part");
+        return { number: part.number, etag: part.s3Etag };
+      }), signal);
+    }
+    object = await storage.objects.head(key);
+  }
+  confirmStoredIdentity(object, identity);
+  const bytes = () => storage.objects.get(key);
+  return { key, header: await verifyOriginal(await bytes(), identity), bytes };
+}
+
+async function prepareStagedOriginal(
+  tx: PoolClient, storage: IntakeStorage, upload: UploadRow, parts: StoredPart[],
+) {
+  const identity = { size: Number(upload.size), sha256: upload.sha256 };
+  const { rows: [existing] } = await tx.query<{ object_key: string }>(
+    "SELECT object_key FROM intake_originals WHERE project_id = $1 AND size = $2 AND sha256 = $3",
+    [upload.project_id, identity.size, identity.sha256],
+  );
+  const key = existing?.object_key ?? objectKey(upload);
+  const object = await storage.objects.head(key);
+  const bytes = () => partsStream(storage, upload.id, parts);
+  if (object) {
+    confirmStoredIdentity(object, identity);
+    if (!existing) await verifyOriginal(await storage.objects.get(key), identity);
+    // A matching existing blob does not establish that the new occurrence supplied those bytes.
+    return { key, header: await verifyOriginal(bytes(), identity), bytes };
+  }
+  if (existing) throw new IntakeError(424, "original_storage_missing", "An existing project original is missing");
+  const header = await verifyOriginal(bytes(), identity);
+  await storage.objects.put(key, identity, bytes());
+  confirmStoredIdentity(await storage.objects.head(key), identity);
+  await verifyOriginal(await storage.objects.get(key), identity);
+  return { key, header, bytes };
+}
+
 export async function prepareOriginal(
   db: Pool, storage: IntakeStorage, input: UploadContext, authorize?: CheckUploadAccess,
 ): Promise<Prepared | undefined> {
-  return await waitForUploadLock(db, input.uploadId, async (tx) => {
+  return await waitForUploadLock(db, input.uploadId, async (tx, signal) => {
     await authorize?.(tx);
     const upload = await readUpload(tx, input);
     if (!upload) notFound();
@@ -410,34 +483,13 @@ export async function prepareOriginal(
       conflict("missing_parts", "Upload has unconfirmed parts");
     }
 
-    const identity = { size, sha256: upload.sha256 };
-    const { rows: [existing] } = await tx.query<{ object_key: string }>(
-      "SELECT object_key FROM intake_originals WHERE project_id = $1 AND size = $2 AND sha256 = $3",
-      [upload.project_id, size, upload.sha256],
-    );
-    const key = existing?.object_key ?? objectKey(upload);
-    const object = await storage.objects.head(key);
-    if (object) {
-      if (object.size !== size || object.sha256 !== upload.sha256) {
-        throw new IntakeError(424, "original_storage_mismatch", "Stored object identity differs");
-      }
-      if (!existing) await verifyOriginal(await storage.objects.get(key), identity);
-      // A matching existing blob does not establish that the new occurrence supplied those bytes.
-      await verifyOriginal(partsStream(storage, upload.id, parts), identity);
-    } else {
-      if (existing) throw new IntakeError(424, "original_storage_missing", "An existing project original is missing");
-      await verifyOriginal(partsStream(storage, upload.id, parts), identity);
-      await storage.objects.put(key, identity, partsStream(storage, upload.id, parts));
-      const confirmed = await storage.objects.head(key);
-      if (confirmed?.sha256 !== upload.sha256 || confirmed.size !== size) {
-        throw new IntakeError(424, "original_storage_mismatch", "Stored object was not confirmed");
-      }
-      await verifyOriginal(await storage.objects.get(key), identity);
-    }
-    const detected = await detectMediaType(storage, upload.id, parts[0]);
+    const { key, header, bytes } = upload.s3_multipart
+      ? await prepareMultipartOriginal(storage, upload, parts, signal)
+      : await prepareStagedOriginal(tx, storage, upload, parts);
+    const detected = detectMediaType(header);
     const { rows: [occurrence] } = await tx.query<{ relative_path: string }>(
       "SELECT relative_path FROM intake_occurrences WHERE id=$1 AND project_id=$2", [upload.occurrence_id, upload.project_id]);
-    const mediaType = await classifyDocZip(occurrence.relative_path, detected, size, () => partsStream(storage, upload.id, parts));
+    const mediaType = await classifyDocZip(occurrence.relative_path, detected, size, bytes);
     await tx.query(
       "UPDATE intake_uploads SET prepared_object_key = $2, prepared_media_type = $3 WHERE id = $1",
       [upload.id, key, mediaType],
@@ -654,7 +706,7 @@ export async function cleanIntakeUploads(db: Pool, storage: IntakeStorage): Prom
   let failure: unknown;
   for (const input of rows) {
     try {
-      await withUploadLock(db, input.uploadId, async (tx) => {
+      await withUploadLock(db, input.uploadId, async (tx, signal) => {
         if (input.state === "uploading") {
           await tx.query("BEGIN");
           try {
@@ -669,7 +721,13 @@ export async function cleanIntakeUploads(db: Pool, storage: IntakeStorage): Prom
         if (!upload || upload.state === "uploading") return;
         const key = objectKey(upload);
         const { rowCount } = await tx.query("SELECT 1 FROM intake_originals WHERE object_key = $1", [key]);
-        await removeParts(storage, upload.id);
+        if (upload.s3_multipart) {
+          if (upload.state !== "complete" && upload.s3_upload_id) {
+            await storage.multipart.abort(key, upload.s3_upload_id, signal);
+          }
+        } else {
+          await removeParts(storage, upload.id);
+        }
         if (!rowCount && await storage.objects.head(key)) await storage.objects.remove(key);
         await tx.query("UPDATE intake_uploads SET cleaned_at = now() WHERE id = $1", [upload.id]);
       });

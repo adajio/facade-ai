@@ -64,7 +64,7 @@ export async function startManifestUpload(tx: PoolClient, storage: IntakeStorage
     if (prior.status !== "expired") conflict("upload_still_active", "Подтверждённые части ещё можно докачать.");
   }
   const upload = await declareOriginal(tx, storage, {
-    ...input, manifestItemId: input.itemId, relativePath: item.relative_path, size: Number(item.size),
+    ...input, browserUpload: true, manifestItemId: input.itemId, relativePath: item.relative_path, size: Number(item.size),
     sha256: item.sha256, mediaType: item.media_type, scopeIds: item.scope_ids ?? undefined,
     replacesVersionId: item.replaces_version_id ?? undefined,
   });

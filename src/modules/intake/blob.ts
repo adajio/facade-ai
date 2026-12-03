@@ -5,11 +5,15 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
+  UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { IntakeError } from "./errors.js";
@@ -17,7 +21,11 @@ import { IntakeError } from "./errors.js";
 export type ByteRange = { start: number; end: number };
 type ObjectIdentity = { size: number; sha256: string };
 export const MAX_RECEIPT_BYTES = 10 * 1024 ** 3;
-export const DEFAULT_PART_SIZE = 8 * 1024 ** 2;
+export const DEFAULT_PART_SIZE = 16 * 1024 ** 2;
+export const MIN_S3_PART_SIZE = 5 * 1024 ** 2;
+const LEGACY_S3_PART_SIZE = 8 * 1024 ** 2;
+const PART_BUFFER_BUDGET = 128 * 1024 ** 2;
+let bufferedPartBytes = 0;
 const DEFAULT_GUARD = 40 * 1024 ** 3;
 const DEFAULT_TTL = 7 * 86400;
 
@@ -31,6 +39,12 @@ export interface ObjectStore {
 
 export interface IntakeStorage {
   objects: ObjectStore;
+  multipart: {
+    start(key: string, identity: ObjectIdentity, signal: AbortSignal): Promise<string>;
+    write(key: string, uploadId: string, number: number, body: Buffer, signal: AbortSignal): Promise<string>;
+    complete(key: string, uploadId: string, parts: { number: number; etag: string }[], signal: AbortSignal): Promise<void>;
+    abort(key: string, uploadId: string, signal: AbortSignal): Promise<void>;
+  };
   stagingDir: string;
   partSize: number;
   ttlSeconds: number;
@@ -62,6 +76,37 @@ export function createIntakeStorage(dataDir: string): IntakeStorage {
     partSize: envInteger("FACADE_INTAKE_PART_BYTES", DEFAULT_PART_SIZE, 1024 ** 2, 64 * 1024 ** 2),
     ttlSeconds: envInteger("FACADE_INTAKE_TTL_SECONDS", DEFAULT_TTL, 1, 30 * 86400),
     diskGuardBytes: envInteger("FACADE_INTAKE_DISK_GUARD_BYTES", DEFAULT_GUARD, 0, Number.MAX_SAFE_INTEGER),
+    multipart: {
+      async start(key, identity, signal) {
+        const result = await client.send(new CreateMultipartUploadCommand({
+          Bucket: bucket, Key: key, Metadata: { sha256: identity.sha256 }, ContentType: "application/octet-stream",
+        }), { abortSignal: signal });
+        if (!result.UploadId) throw new Error("S3 did not return an upload identifier");
+        return result.UploadId;
+      },
+      async write(key, uploadId, number, body, signal) {
+        const result = await client.send(new UploadPartCommand({
+          Bucket: bucket, Key: key, UploadId: uploadId, PartNumber: number, Body: body, ContentLength: body.length,
+        }), { abortSignal: signal });
+        if (!result.ETag) throw new Error("S3 did not confirm the part identity");
+        return result.ETag;
+      },
+      async complete(key, uploadId, parts, signal) {
+        await client.send(new CompleteMultipartUploadCommand({
+          Bucket: bucket, Key: key, UploadId: uploadId, IfNoneMatch: "*",
+          MultipartUpload: { Parts: parts.map(part => ({ PartNumber: part.number, ETag: part.etag })) },
+        }), { abortSignal: signal });
+      },
+      async abort(key, uploadId, signal) {
+        try {
+          await client.send(new AbortMultipartUploadCommand({
+            Bucket: bucket, Key: key, UploadId: uploadId,
+          }), { abortSignal: signal });
+        } catch (error) {
+          if (!(error instanceof Error && error.name === "NoSuchUpload")) throw error;
+        }
+      },
+    },
     objects: {
       async head(key) {
         try {
@@ -89,7 +134,7 @@ export function createIntakeStorage(dataDir: string): IntakeStorage {
         await new Upload({
           client,
           params: { ...params, Body: body, ContentLength: identity.size },
-          partSize: DEFAULT_PART_SIZE,
+          partSize: LEGACY_S3_PART_SIZE,
           queueSize: 1,
         }).done();
       },
@@ -150,25 +195,8 @@ export async function verifyPart(
   onBytesRead?: (size: number) => void,
 ): Promise<void> {
   const dir = join(storage.stagingDir, uploadId);
-  const hash = createHash("sha256");
-  let size = 0;
-  const verify = async function* (stream: AsyncIterable<Buffer>) {
-    for await (const chunk of stream) {
-      size += chunk.length;
-      onBytesRead?.(size);
-      if (size > identity.size) {
-        throw new IntakeError(422, "part_length_mismatch", "Part exceeds its declared length");
-      }
-      hash.update(chunk);
-      yield chunk;
-    }
-    if (size !== identity.size || hash.digest("hex") !== identity.sha256) {
-      throw new IntakeError(422, "part_checksum_mismatch", "Part length or SHA-256 differs");
-    }
-  };
-
   if (!save) {
-    for await (const chunk of verify(input)) {
+    for await (const chunk of verifiedPart(input, identity, onBytesRead)) {
       void chunk;
     }
     return;
@@ -182,7 +210,7 @@ export async function verifyPart(
   }
   const temporary = join(dir, `.part-${randomUUID()}`);
   try {
-    await pipeline(input, verify, createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
+    await pipeline(verifiedPart(input, identity, onBytesRead), createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
     await syncPath(temporary);
     await rename(temporary, partPath(storage, uploadId, { number, sha256: identity.sha256 }));
     await syncPath(dir);
@@ -195,16 +223,57 @@ export async function verifyPart(
   }
 }
 
+async function* verifiedPart(input: Readable, identity: ObjectIdentity, onBytesRead?: (size: number) => void) {
+  const hash = createHash("sha256");
+  let size = 0;
+  for await (const chunk of input as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    onBytesRead?.(size);
+    if (size > identity.size) {
+      throw new IntakeError(422, "part_length_mismatch", "Part exceeds its declared length");
+    }
+    hash.update(chunk);
+    yield chunk;
+  }
+  if (size !== identity.size || hash.digest("hex") !== identity.sha256) {
+    throw new IntakeError(422, "part_checksum_mismatch", "Part length or SHA-256 differs");
+  }
+}
+
+export async function withVerifiedPart<T>(
+  input: Readable, identity: ObjectIdentity, onBytesRead: ((size: number) => void) | undefined,
+  send: (body: Buffer) => Promise<T>,
+): Promise<T> {
+  // A replayable body lets the SDK retry the same numbered part without staging it on disk.
+  if (bufferedPartBytes + identity.size > PART_BUFFER_BUDGET) {
+    throw new IntakeError(503, "intake_part_buffer_busy", "Intake is temporarily busy");
+  }
+  bufferedPartBytes += identity.size;
+  try {
+    const body = Buffer.allocUnsafe(identity.size);
+    let offset = 0;
+    for await (const chunk of verifiedPart(input, identity, onBytesRead)) {
+      body.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return await send(body);
+  } finally {
+    bufferedPartBytes -= identity.size;
+  }
+}
+
 export function partsStream(storage: IntakeStorage, uploadId: string, parts: PartIdentity[]): Readable {
   return Readable.from((async function* () {
     for (const part of parts) yield* createReadStream(partPath(storage, uploadId, part));
   })(), { objectMode: false });
 }
 
-export async function verifyOriginal(stream: Readable, identity: ObjectIdentity): Promise<void> {
+export async function verifyOriginal(stream: Readable, identity: ObjectIdentity): Promise<Buffer> {
   let size = 0;
   const hash = createHash("sha256");
+  const header = Buffer.allocUnsafe(Math.min(1024, identity.size));
   for await (const chunk of stream) {
+    if (size < header.length) header.set(chunk.subarray(0, header.length - size), size);
     size += chunk.length;
     if (size > identity.size) break;
     hash.update(chunk);
@@ -212,6 +281,7 @@ export async function verifyOriginal(stream: Readable, identity: ObjectIdentity)
   if (size !== identity.size || hash.digest("hex") !== identity.sha256) {
     throw new IntakeError(422, "original_checksum_mismatch", "Original length or SHA-256 differs");
   }
+  return header;
 }
 
 export async function removeParts(storage: IntakeStorage, uploadId: string): Promise<void> {
