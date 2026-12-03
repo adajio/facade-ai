@@ -23,6 +23,7 @@ import { dxfEncodingRecoveryVersion, dxfGroupRecoveryVersion, dxfRecoveryVersion
 import { admitBackgroundCall } from './reading-stop.js';
 import { readDirectedReadingPlans, currentDirectedWindow, addressedWindowCurrent } from './directed-reading.js';
 import { largeJpegRecoveryVersion, rasterDimensionLimit } from '../formats/raster-profile.js';
+import { currentPackageMapWork, type PackageMapWork } from './package-map-work.js';
 
 const branches = ['A', 'B'] as const;
 const mapContract = 'overlapping-windows-v1';
@@ -58,10 +59,11 @@ export async function activatePackageProjects(db: Pool, queue: WorkQueue, projec
 
 export async function preparePackageMap(
   db: Pool, queue: WorkQueue, service: Pick<ReaderService, 'map' | 'readerVersion' | 'formatFor'>, packageProjects: readonly string[],
+  work?: PackageMapWork,
 ) {
   const { rows: formats } = await db.query<{ media: string; extension: string | null }>(
     `SELECT DISTINCT v.media_type AS media,source.extension FROM intake_reader_jobs j ${originalJoins} ${packageSources}
-     WHERE ${enabledProject('$1')}`, [[...packageProjects]]);
+     WHERE ${enabledProject('$1')} AND ($2::uuid IS NULL OR j.version_id=$2)`, [[...packageProjects],work?.versionId??null]);
   const versions = await Promise.all(formats.map(async (input) => {
     const version = await service.readerVersion(service.formatFor(input.media, input.extension ?? ''));
     const predecessor = dwgPredecessor(version);
@@ -94,14 +96,14 @@ export async function preparePackageMap(
        WHEN expected.encoding_recovery IS NOT NULL AND old_dwg.units @> $6::jsonb
          AND old_dwg.units#>'{0,locator,dxfEncoding}' IS NULL THEN expected.encoding_recovery
        ELSE expected.version END AS version) effective
-     WHERE ${enabledProject('$2')}
+     WHERE ${enabledProject('$2')} AND ($7::uuid IS NULL OR j.version_id=$7)
        AND NOT COALESCE(${pinnedDwgPredecessorSql('m','expected.predecessor_versions','expected.predecessor_before')},false)
        AND (m.version_id IS NULL OR m.requested_reader_version IS DISTINCT FROM effective.version
          OR m.physical_basis_id IS NULL AND m.physical_limitation IS NULL
          OR retry.reason='dwg_converter_unavailable')
        AND (retry.retry_at IS NULL OR retry.retry_at<=clock_timestamp())
      ORDER BY (m.version_id IS NOT NULL OR retry.version_id IS NOT NULL),
-       coalesce(retry.retry_at,j.created_at),j.created_at,j.id LIMIT 1`, [JSON.stringify(versions), [...packageProjects], JSON.stringify(legacyDxfGroupHold), dxfRecoveryVersionPatterns, rasterDimensionLimit, JSON.stringify(legacyDxfEncodingHold)]);
+       coalesce(retry.retry_at,j.created_at),j.created_at,j.id LIMIT 1`, [JSON.stringify(versions), [...packageProjects], JSON.stringify(legacyDxfGroupHold), dxfRecoveryVersionPatterns, rasterDimensionLimit, JSON.stringify(legacyDxfEncodingHold), work?.versionId??null]);
   if (!job) return false;
   let map;
   let requested = job.requested;
@@ -117,14 +119,18 @@ export async function preparePackageMap(
   } catch (error) {
     const code = typeof error === 'object' && error && 'code' in error && typeof error.code === 'string'
       ? error.code : 'reader_map_retry';
-    await db.query(
-      `INSERT INTO harness_package_map_retries(version_id,reason,retry_at) VALUES($1,$2,clock_timestamp()+interval '5 seconds')
-       ON CONFLICT(version_id) DO UPDATE SET reason=EXCLUDED.reason,retry_at=EXCLUDED.retry_at`, [job.versionId, code]);
-    return true;
+    return transaction(db, async tx => {
+      if (work && !await currentPackageMapWork(tx,work)) return false;
+      await tx.query(
+        `INSERT INTO harness_package_map_retries(version_id,reason,retry_at) VALUES($1,$2,clock_timestamp()+interval '5 seconds')
+         ON CONFLICT(version_id) DO UPDATE SET reason=EXCLUDED.reason,retry_at=EXCLUDED.retry_at`, [job.versionId, code]);
+      return true;
+    });
   }
   const fingerprint = hash([mapContract, job.versionId, job.sha256, requested, map.format, map.units]);
-  await transaction(db, async (tx) => {
+  const published = await transaction(db, async (tx) => {
     await lockIntakeProject(tx, job.projectId);
+    if (work && !await currentPackageMapWork(tx,work)) return false;
     const basis = 'basisId' in map.physical ? map.physical.basisId : null;
     const limitation = 'limitation' in map.physical ? map.physical.limitation : null;
     const current = await tx.query<{ fingerprint: string }>(
@@ -135,7 +141,7 @@ export async function preparePackageMap(
          WHERE version_id=$1 AND active AND physical_basis_id IS NULL AND physical_limitation IS NULL`,
         [job.versionId, Boolean(basis), basis, limitation]);
       await tx.query('DELETE FROM harness_package_map_retries WHERE version_id=$1', [job.versionId]);
-      return;
+      return true;
     }
     await ensurePackageGeneration(tx, queue, job.projectId);
     await tx.query('UPDATE harness_package_maps SET active=false WHERE version_id=$1 AND active', [job.versionId]);
@@ -161,7 +167,9 @@ export async function preparePackageMap(
        ON CONFLICT(version_id) DO NOTHING`, [job.versionId, job.projectId, JSON.stringify(map.units), map.format]);
     await tx.query('DELETE FROM harness_package_map_retries WHERE version_id=$1', [job.versionId]);
     await tx.query('UPDATE intake_reader_jobs SET dispatched_at=coalesce(dispatched_at,clock_timestamp()) WHERE id=$1', [job.id]);
+    return true;
   });
+  if (!published) return false;
   // This may be the last file in a sealed receipt. The independent sweep also handles
   // receipts sealed after all maps were built and interrupted publications.
   await transaction(db, tx => refreshReceiptPreparation(tx, { projectId: job.projectId, receiptId: job.receiptId }, service));

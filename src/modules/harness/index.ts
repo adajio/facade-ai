@@ -31,6 +31,8 @@ import { connectReader } from './reader.js';
 import { executeResearch, researchKind, resumeInterruptedResearch } from './runner.js';
 import { resumeResearchStops } from './stops.js';
 import { reconcileNextFacadeDiscovery } from './facade-discovery.js';
+import { recordPackageMapProfile, runPackageMapWorker } from './package-map-work.js';
+import { hash } from '../gateway/types.js';
 
 export { register } from './stops.js';
 export { readPackageAnalysis, type PackageAnalysis } from './package-analysis.js';
@@ -241,7 +243,8 @@ export async function startWorker(context: WorkerContext, test?: ManagedTestOpti
     logger.info?.({ mode, toolSha256: test?.toolSha256 ?? await toolHash(new URL(import.meta.url)),
       ...(test && { replayOnly: process.env.FACADE_HARNESS_REPLAY_ONLY === '1', qualifiesProduction: false }) });
     if (packageEnabled) await activatePackageProjects(db, gateway, packageProjects);
-    const base = createRuntimePdfService(db, config, { storage, adapters: createFormatAdapters() });
+    const adapters = createFormatAdapters();
+    const base = createRuntimePdfService(db, config, { storage, adapters });
     runtimeReader = base;
     const service = withSharedReaderSlot(db,base);
     const publish = publication(db, gateway, profile);
@@ -251,12 +254,23 @@ export async function startWorker(context: WorkerContext, test?: ManagedTestOpti
       ()=>dispatchNext(db,gateway,service.map,profile,publish.onSeal,packageProjects),
       ()=>indexNextProjectMemory(db,base,signal),
       ...(packageEnabled?[
-        ()=>preparePackageMap(db,gateway,service,packageProjects),
         packagePreparationSweep(db,service),
         ()=>scanPackageStructure(db,service),
         ()=>reconcileNextFacadeDiscovery(db),
       ]:[]),
     ];
+    if (packageEnabled) {
+      const formats = [...new Set(['pdf', ...adapters.map(({ format }) => format)])].sort();
+      lanes.push(runPackageMapWorker({
+        connectionString: config.databaseUrl, signal,
+        async refreshProfile() {
+          const versions = await Promise.all(formats.map(async format => [format, await service.readerVersion(format)]));
+          await recordPackageMapProfile(db, hash(versions));
+        },
+        prepare: work => preparePackageMap(db,gateway,service,packageProjects,work),
+        warn: message => logger.warn(message),
+      }));
+    }
     let nextLocal=0;
     const copilot={db,gateway,workerId:randomUUID(),route:copilotRoute??null,
       memory:createCopilotMemory(db,()=>service),research:createCopilotResearch(db,service)};
