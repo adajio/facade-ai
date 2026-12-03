@@ -137,12 +137,18 @@ export async function closeDeclaredReceipt(tx: PoolClient, input: ReceiptContext
   return Boolean(rowCount);
 }
 
+export const finalizationProjection = `CASE WHEN u.state='uploading' AND u.expires_at>statement_timestamp()
+    AND u.finalize_actor_id IS NOT NULL THEN CASE
+      WHEN u.finalize_error IS NULL THEN 'queued'
+      WHEN u.finalize_after IS NULL THEN 'failed'
+      ELSE 'waiting' END END`;
+
 export const manifestProjection = `CASE WHEN r.manifest_mode IS NOT NULL THEN jsonb_build_object(
   'mode', r.manifest_mode, 'version', r.manifest_version, 'items', (
     SELECT jsonb_agg(jsonb_build_object(
       'itemId', m.id, 'kind', m.kind, 'relativePath', m.relative_path,
       'size', m.size, 'sha256', m.sha256, 'uploadId', m.upload_id, 'importId', m.import_id,
-      'occurrenceId', u.occurrence_id, 'expiresAt', u.expires_at,
+      'occurrenceId', u.occurrence_id, 'expiresAt', u.expires_at, 'finalization', ${finalizationProjection},
       'canRetry', m.excluded_at IS NULL AND coalesce(i.state='paused' OR (i.state='failed' AND EXISTS (
         SELECT 1 FROM import_jobs j WHERE j.id=i.id AND NOT j.manifest_saved
       )), false),

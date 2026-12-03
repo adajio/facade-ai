@@ -14,9 +14,11 @@ export type Receipt = {
   source?: string; createdAt?: string;
 };
 export type Part = { number: number; offset: number; length: number; sha256: string };
+export type Finalization = 'queued' | 'waiting' | 'failed';
 export type Upload = {
   uploadId: string; occurrenceId: string; status: string; size: number; sha256: string;
   partSize: number; expiresAt: string; confirmedBytes: number; parts?: Part[];
+  backgroundFinalization?: boolean; finalization?: Finalization | null;
 };
 export type Occurrence = {
   occurrenceId: string; relativePath: string; parentOccurrenceId?: string;
@@ -33,7 +35,7 @@ export type ManifestItem = {
   itemId: string; kind: 'file' | 'archive' | 'link'; relativePath: string | null; status: string;
   size: number | null; sha256: string | null; confirmedBytes: number; reason: string | null;
   uploadId: string | null; importId: string | null; occurrenceId: string | null; expiresAt: string | null;
-  canRetry: boolean;
+  canRetry: boolean; finalization?: Finalization | null;
 };
 export type Manifest = { mode: ManifestMode; version: number; items: ManifestItem[] };
 export type Inventory = Receipt & {
@@ -49,7 +51,7 @@ export type Capabilities = {
   partSize?: number; maxReceiptBytes?: number; uploadTtlSeconds?: number;
   archiveFormats?: string[]; archiveIsolationConfigured?: boolean; channels?: string[];
 };
-export type UploadProgress = (value: { phase: 'hashing' | 'transfer' | 'retrying' | 'finalizing'; bytes: number; total: number }) => void;
+export type UploadProgress = (value: { phase: 'hashing' | 'transfer' | 'retrying' | 'waiting' | 'finalizing'; bytes: number; total: number }) => void;
 
 export function receiptPath(receiptId: string) {
   return '/api/receipts/' + id(receiptId);
@@ -72,8 +74,7 @@ export async function fileChecksum(file: Blob, signal: AbortSignal, onProgress: 
   return bytesToHex(hash.digest());
 }
 
-const partRetryLimit = 3;
-const transientUploadStatuses = [408, 502, 503, 504];
+const transientUploadStatuses = [408, 499, 500, 502, 503, 504];
 
 function samePart(server: Part, expected: Part) {
   return server.number === expected.number && server.offset === expected.offset
@@ -87,7 +88,8 @@ function transientUploadError(error: unknown) {
 }
 
 async function sendPart(
-  api: Api, path: string, expected: Part, piece: Blob, signal: AbortSignal, onRetry: () => void,
+  api: Api, path: string, expected: Part, piece: Blob, signal: AbortSignal,
+  upload: Upload, onRetry: (waiting: boolean) => void,
 ) {
   // Allow for slow uplinks. The server identifies a part by upload ID, number and checksum.
   const timeout = Math.max(180_000, 30_000 + Math.ceil(piece.size / (32 * 1024)) * 1_000);
@@ -98,33 +100,47 @@ async function sendPart(
       await api.response(path + '/parts/' + expected.number, {
         method: 'PUT', body: piece, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
         headers: { 'Content-Type': 'application/octet-stream', 'X-Part-SHA256': expected.sha256,
-          'X-Upload-Attempt': attemptId },
+          'X-Upload-Attempt': attemptId,
+          ...(upload.backgroundFinalization && { 'X-Upload-Finalization': 'background' }) },
       });
       return;
     } catch (error) {
       signal.throwIfAborted();
       if (!transientUploadError(error)) throw error;
-      let status: Upload | undefined;
-      try {
-        status = await api.json<Upload>(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) });
-      } catch (statusError) {
+      // Reconcile after an uncertain PUT, then wait on small status requests while the API is unavailable.
+      for (let probe = 0; ; probe++) {
         signal.throwIfAborted();
-        if (!transientUploadError(statusError)) throw statusError;
+        if (Date.now() >= Date.parse(upload.expiresAt)) {
+          throw new Error('Срок докачки истёк. Откройте квитанцию для повторной передачи.');
+        }
+        let status: Upload;
+        try {
+          status = await api.json<Upload>(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) });
+        } catch (statusError) {
+          signal.throwIfAborted();
+          if (!transientUploadError(statusError)) throw statusError;
+          onRetry(true);
+          await retryDelay(attempt + probe, signal);
+          continue;
+        }
+        const saved = status.parts?.find(part => part.number === expected.number);
+        if (saved) {
+          if (!samePart(saved, expected)) throw new Error('Подтверждённая часть не совпадает с выбранным файлом.');
+          return;
+        }
+        if (status.status !== 'uploading') throw new Error('Передача в этом состоянии недоступна.');
+        onRetry(attempt >= 3);
+        await retryDelay(attempt, signal);
+        break;
       }
-      const saved = status?.parts?.find(part => part.number === expected.number);
-      if (saved) {
-        if (!samePart(saved, expected)) throw new Error('Подтверждённая часть не совпадает с выбранным файлом.');
-        return;
-      }
-      if (status && status.status !== 'uploading') throw new Error('Передача в этом состоянии недоступна.');
-      if (attempt === partRetryLimit) {
-        throw new Error(`Сервер не подтвердил часть №${expected.number}. Подтверждённые части сохранены. Продолжите передачу из описи. Код попытки: ${attemptId}.`, { cause: error });
-      }
-      onRetry();
-      const wait = AbortSignal.any([signal, AbortSignal.timeout(attempt * 1_000)]);
-      if (!wait.aborted) await new Promise<void>((resolve) => wait.addEventListener('abort', () => resolve(), { once: true }));
     }
   }
+}
+
+async function retryDelay(attempt: number, signal: AbortSignal) {
+  const wait = AbortSignal.any([signal, AbortSignal.timeout(Math.min(attempt, 15) * 1_000)]);
+  if (!wait.aborted) await new Promise<void>(resolve => wait.addEventListener('abort', () => resolve(), { once: true }));
+  signal.throwIfAborted();
 }
 
 export async function sendFile(options: {
@@ -169,13 +185,18 @@ export async function sendFile(options: {
       }
       continue;
     }
-    await sendPart(api, path, expected, piece, signal, () =>
-      onProgress({ phase: 'retrying', bytes: transferred, total: file.size }));
+    await sendPart(api, path, expected, piece, signal, confirmed, waiting =>
+      onProgress({ phase: waiting ? 'waiting' : 'retrying', bytes: transferred, total: file.size }));
     transferred += length;
     onProgress({ phase: 'transfer', bytes: transferred, total: file.size });
   }
   onProgress({ phase: 'finalizing', bytes: transferred, total: file.size });
-  await commands.send(path + '/complete', 'POST', {}, undefined, signal);
+  if (!confirmed.backgroundFinalization) {
+    await commands.send(path + '/complete', 'POST', {}, undefined, signal);
+  } else if (confirmed.confirmedBytes === file.size) {
+    // Empty files and fully transferred legacy uploads have no pending PUT to enqueue work.
+    await commands.send(path + '/finalize', 'POST', {}, undefined, signal);
+  }
 }
 
 export function itemPath(receiptId: string, itemId: string) {

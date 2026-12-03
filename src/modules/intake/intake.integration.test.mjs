@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { access, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -71,7 +71,8 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
   const db = new pg.Pool({ connectionString });
   const storage = createIntakeStorage(process.env.FACADE_DATA_DIR);
   t.after(async () => { storage.objects.close(); await db.end(); });
-  for (const file of ["02_access_schema.sql", "03_intake_schema.sql", "03_intake_z_prepare.sql", "10_imports_schema.sql"]) {
+  const legacyMigrations = ["02_access_schema.sql", "03_intake_schema.sql", "03_intake_z_prepare.sql", "10_imports_schema.sql"];
+  for (const file of legacyMigrations) {
     await db.query(await readFile(new URL(`db/migrations/${file}`, root), "utf8"));
   }
   const { project, scopeA, scopeB, owner, outsider } = await fixture(db);
@@ -79,7 +80,8 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
     "INSERT INTO intake_receipts(project_id,created_by,source) VALUES ($1,$2,'upload') RETURNING id",
     [project, owner.id],
   );
-  for (const file of ["03_intake_zz_manifest.sql", "04_pdf_evidence.sql", "13_access_intake_projects.sql"]) {
+  const migrations = await readdir(new URL("db/migrations/", root));
+  for (const file of migrations.filter(name => name.endsWith(".sql") && !legacyMigrations.includes(name)).sort()) {
     await db.query(await readFile(new URL(`db/migrations/${file}`, root), "utf8"));
   }
   let origin;
@@ -418,6 +420,39 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
     const remote = await inventory(sourcePath);
     assert.equal(remote.sealed, true);
     assert.equal(remote.manifest.items[0].status, "accepted");
+  });
+
+  await t.test("background finalization survives loss of the browser session and handles revoked project access", async () => {
+    const file = Buffer.from("Synthetic background intake");
+    const itemId = randomUUID();
+    const data = { itemId, kind: "file", relativePath: "background.txt", size: file.length, sha256: sha(file) };
+    const queuedReceipt = await postJson(`/projects/${project}/receipts`, { mode: "once", items: [data] }, 201);
+    const path = `/receipts/${queuedReceipt.receiptId}`;
+    const opened = await postJson(`${path}/manifest/${itemId}/upload`, {}, 201);
+    const uploadPath = `/uploads/${opened.uploadId}`;
+    const reading = () => get(path + "/inventory").then(response => response.json());
+    await expectResponse(await post(uploadPath + "/finalize"), 409);
+    await expectResponse(await fetch(origin + "/api" + uploadPath + "/parts/1", {
+      method: "PUT", headers: { ...mutationHeaders(), "content-type": "application/octet-stream",
+        "x-part-sha256": sha(file), "x-upload-finalization": "background" }, body: file,
+    }), 200);
+    assert.equal((await reading()).manifest.items[0].finalization, "queued");
+    await db.query("UPDATE project_memberships SET role='viewer' WHERE project_id=$1 AND user_id=$2", [project, owner.id]);
+    assert.equal(await uploads.processNextIntakeFinalization(db, storage), true);
+    assert.equal((await reading()).manifest.items[0].finalization, "failed");
+    assert.equal((await reading()).manifest.items[0].confirmedBytes, file.length);
+    await expectResponse(await post(uploadPath + "/finalize"), 403);
+    await db.query("UPDATE project_memberships SET role='project_manager' WHERE project_id=$1 AND user_id=$2", [project, owner.id]);
+    await postJson(uploadPath + "/finalize", {}, 202);
+    await db.query("UPDATE access_sessions SET revoked_at=now() WHERE user_id=$1", [owner.id]);
+    assert.equal(await uploads.processNextIntakeFinalization(db, storage), true);
+    const view = await receipts.getInventory(db, { projectId: project, receiptId: queuedReceipt.receiptId });
+    assert.equal(view.sealed, true);
+    assert.equal(view.manifest.items[0].status, "accepted");
+    assert.equal(await uploads.processNextIntakeFinalization(db, storage), false);
+    const { rows: [{ count }] } = await db.query("SELECT count(*)::int FROM intake_reader_jobs WHERE receipt_id=$1", [queuedReceipt.receiptId]);
+    assert.equal(count, 1);
+    await db.query("UPDATE access_sessions SET revoked_at=NULL WHERE user_id=$1", [owner.id]);
   });
 
   await db.query("DELETE FROM project_memberships WHERE user_id=$1 AND project_id=$2", [owner.id, project]);

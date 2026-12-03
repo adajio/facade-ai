@@ -4,7 +4,7 @@ import { addAbortSignal } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Readable } from "node:stream";
 import type { Pool, PoolClient } from "pg";
-import { lockProjectScopes, transaction } from "../access/commands.js";
+import { lockOrganization, lockProjectScopes, transaction } from "../access/commands.js";
 import { parseWordPackage } from "../formats/office.js";
 import { inputLimit } from "../formats/model.js";
 import { confirmedWordPackageMime } from "../imports/policy.js";
@@ -41,6 +41,9 @@ type UploadRow = {
   expired: boolean;
   prepared_object_key: string | null;
   prepared_media_type: string | null;
+  finalize_actor_id: string | null;
+  finalize_after: Date | null;
+  finalize_error: string | null;
 };
 
 type Part = { number: number; offset: number; length: number; sha256: string };
@@ -204,6 +207,10 @@ async function uploadView(db: Queryable, upload: UploadRow) {
     uploadId: upload.id,
     holdId: upload.hold_id,
     status: upload.state,
+    backgroundFinalization: true,
+    finalization: upload.state === "uploading" && !upload.expired && upload.finalize_actor_id
+      ? upload.finalize_error ? upload.finalize_after ? "waiting" : "failed" : "queued"
+      : null,
     size: Number(upload.size),
     sha256: upload.sha256,
     partSize: upload.part_size,
@@ -276,7 +283,7 @@ export type CheckUploadAccess = (db: PoolClient) => Promise<void>;
 export async function writePart(
   db: Pool, storage: IntakeStorage,
   input: UploadContext & { number: number; length: number; sha256: string },
-  stream: Readable, authorize?: CheckUploadAccess, onBytesRead?: (size: number) => void,
+  stream: Readable, authorize?: CheckUploadAccess, onBytesRead?: (size: number) => void, finalizeActorId?: string,
 ) {
   const { uploadId, number, length } = input;
   const sha256 = checksum(input.sha256);
@@ -303,12 +310,17 @@ export async function writePart(
         `WITH confirmed AS (
           INSERT INTO intake_parts (upload_id, number, byte_offset, length, sha256)
           VALUES ($1, $2, $3, $4, $5) RETURNING upload_id, number, length
+        ), enqueued AS (
+          UPDATE intake_uploads SET finalize_actor_id = $8, finalize_after = statement_timestamp()
+           WHERE id = $1 AND $8::uuid IS NOT NULL AND finalize_actor_id IS NULL
+             AND (SELECT count(*) FROM intake_parts WHERE upload_id = $1)
+                 = ceil(size::numeric / part_size) - 1
         )
         INSERT INTO project_reading_activity (project_id, receipt_id, stage, status, attempt_key, fields)
         SELECT $6,$7,'upload_part','completed',upload_id||':'||number,
           jsonb_build_object('uploadId',upload_id,'part',number,'size',length)
         FROM confirmed`,
-        [uploadId, number, offset, length, sha256, upload.project_id, upload.receipt_id],
+        [uploadId, number, offset, length, sha256, upload.project_id, upload.receipt_id, finalizeActorId ?? null],
       );
     }
     return { number, offset, length, sha256 };
@@ -542,6 +554,71 @@ export async function finalizeOriginal(
     await authorize?.(tx);
     return await publishPreparedOriginal(tx, input, prepared);
   });
+}
+
+export async function queueIntakeFinalization(
+  tx: PoolClient, input: UploadContext, actorId: string,
+) {
+  await lockUploadTransaction(tx, input.uploadId);
+  const upload = await readUpload(tx, input);
+  if (!upload) notFound();
+  if (upload.state === "complete") return { status: "complete" };
+  assertActive(upload);
+  const { rows: [{ bytes }] } = await tx.query<{ bytes: string }>(
+    "SELECT COALESCE(sum(length), 0) AS bytes FROM intake_parts WHERE upload_id = $1", [input.uploadId],
+  );
+  if (bytes !== upload.size) conflict("missing_parts", "Upload has unconfirmed parts");
+  if (!upload.finalize_actor_id || !upload.finalize_after) {
+    await tx.query(
+      `UPDATE intake_uploads SET finalize_actor_id=$2, finalize_after=statement_timestamp(), finalize_error=NULL
+        WHERE id=$1`, [input.uploadId, actorId],
+    );
+  }
+  return { status: "queued" };
+}
+
+export async function processNextIntakeFinalization(db: Pool, storage: IntakeStorage): Promise<boolean> {
+  // A crashed worker leaves its job due again. The upload lock serializes preparation
+  // with legacy /complete and with another worker if preparation outlasts the claim.
+  const { rows: [work] } = await db.query<UploadContext & { actorId: string; organizationId: string; claim: string }>(
+    `UPDATE intake_uploads SET finalize_after=clock_timestamp()+interval '30 seconds'
+       WHERE id = (SELECT id FROM intake_uploads
+         WHERE state='uploading' AND finalize_after<=statement_timestamp() AND expires_at>statement_timestamp()
+         ORDER BY finalize_after,id FOR UPDATE SKIP LOCKED LIMIT 1)
+       RETURNING id AS "uploadId", project_id AS "projectId", finalize_actor_id AS "actorId",
+                 (SELECT organization_id FROM projects WHERE id=intake_uploads.project_id) AS "organizationId",
+                 finalize_after::text AS claim`,
+  );
+  if (!work) return false;
+  const authorize: CheckUploadAccess = async tx => {
+    const { rowCount } = await tx.query(
+      `SELECT 1 FROM project_memberships m JOIN users u
+          ON u.id=m.user_id AND u.organization_id=m.organization_id
+        WHERE m.project_id=$1 AND u.id=$2 AND u.state='active'
+          AND m.role IN ('engineer','project_manager') AND m.scope_id IS NULL
+          AND (m.expires_at IS NULL OR m.expires_at>statement_timestamp())`,
+      [work.projectId, work.actorId],
+    );
+    if (!rowCount) throw new IntakeError(403, "finalization_permission_required", "An engineer must confirm the upload");
+  };
+  try {
+    const prepared = await prepareOriginal(db, storage, work, authorize);
+    await transaction(db, async tx => {
+      await lockOrganization(tx, work.organizationId, false);
+      await authorize(tx);
+      await publishPreparedOriginal(tx, work, prepared);
+    });
+  } catch (error) {
+    const reason = error instanceof IntakeError ? error.code : "storage_wait";
+    const terminal = error instanceof IntakeError && error.statusCode < 500 && reason !== "upload_busy";
+    await db.query(
+      `UPDATE intake_uploads SET finalize_error=$2,
+              finalize_after=CASE WHEN $3::boolean THEN NULL ELSE statement_timestamp()+interval '15 seconds' END
+        WHERE id=$1 AND state='uploading' AND finalize_after=$4::timestamptz`,
+      [work.uploadId, reason, terminal, work.claim],
+    );
+  }
+  return true;
 }
 
 export async function retireUpload(

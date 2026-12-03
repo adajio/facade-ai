@@ -32,7 +32,8 @@
     hashing: 'Проверка контрольной суммы',
     transfer: 'Подтверждено сервером',
     retrying: 'Повторяем передачу части',
-    finalizing: 'Сохраняем оригинал в хранилище',
+    waiting: 'Ждём соединения. Подтверждённые части сохранены',
+    finalizing: 'Файл получен, проверяем',
   };
   const receiptFilters = Object.entries(workReceiptFilters) as [WorkReceiptFilter, string][];
   let list = $state<Receipt[]>([]);
@@ -86,6 +87,7 @@
       : undefined,
   );
   let pendingItems = $derived(inventory?.manifest?.items.filter(item => !['accepted', 'excluded'].includes(item.status)) ?? []);
+  let hasFinalizingUploads = $derived(inventory?.uploads.some(upload => upload.finalization === 'queued' || upload.finalization === 'waiting') ?? false);
   let lastFocused = '';
   $effect(() => {
     const row = !activeDocument && inventory?.receiptId === activeReceipt ? activeRow : '';
@@ -308,7 +310,37 @@
     return () => stop.abort();
   });
 
+  $effect(() => {
+    const receipt = activeReceipt;
+    const project = projectId;
+    if (!hasFinalizingUploads || detailWorkSlice || !receipt) return;
+    const stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshFinalization() {
+      try {
+        const view = await api.json<Inventory>(inventoryPath(project, receipt), { signal: AbortSignal.any([stop.signal, AbortSignal.timeout(10_000)]) });
+        if (!stop.signal.aborted && view.receiptId === receipt && view.projectId === project) {
+          inventory = view;
+          if (!view.uploads.some(upload => upload.finalization === 'queued' || upload.finalization === 'waiting')) renew();
+        }
+      } catch {
+        // Keep the last confirmed progress visible until the next refresh.
+      }
+      if (!stop.signal.aborted) timer = setTimeout(refreshFinalization, 3000);
+    }
+    timer = setTimeout(refreshFinalization, 3000);
+    return () => { clearTimeout(timer); stop.abort(); };
+  });
+
   onDestroy(() => { mounted = false; });
+
+  function fileIntakeStatus(item: { status: string; finalization?: Upload['finalization']; size: number | null; confirmedBytes: number }) {
+    if (item.status !== 'uploading') return item.status === 'complete' ? 'Принят' : intakeStatus(item.status);
+    if (item.finalization === 'queued') return 'Файл получен, проверяем';
+    if (item.finalization === 'waiting') return 'Файл сохранён. Сервер повторит проверку';
+    if (item.finalization === 'failed') return 'Файл сохранён. Требуется действие';
+    return item.confirmedBytes === item.size ? 'Файл получен, ожидает подтверждения' : 'Передача не завершена';
+  }
 
   function intakeStatus(status: string) {
     switch (status) {
@@ -613,7 +645,7 @@
         await transferLegacy();
       }
       update({ success: method === 'link' ? 'Ссылка принята. Получение источника выполняется в фоне.'
-        : 'Передача завершена. Принятые оригиналы доступны в описи.' });
+        : 'Файлы переданы. Статус приёма доступен в описи.' });
       if (sameView()) {
         form = false;
         files = [];
@@ -951,7 +983,7 @@
         · Осталось входов: {count(pendingItems.length)}</p>
       {#if context.canEdit && !inventory.sealed}
         <div class="actions">
-          {#if !(form && resumeItems) && pendingItems.some(item => item.kind !== 'link')}
+          {#if !(form && resumeItems) && pendingItems.some(item => item.kind !== 'link' && !item.finalization && (item.status !== 'uploading' || item.confirmedBytes < (item.size ?? 0)))}
             <button type="button" disabled={pending} onclick={selectManifestFiles}>Продолжить передачу</button>
           {/if}
           {#if inventory.manifest.mode === 'open'}
@@ -969,7 +1001,7 @@
           <li>
             <strong>{item.relativePath ?? 'Публичная ссылка Яндекс.Диска'}</strong>
             <p class="meta">
-              {intakeStatus(item.status)}
+              {fileIntakeStatus(item)}
               {item.size === null ? '' : ' · ' + bytes(item.confirmedBytes) + ' из ' + bytes(item.size)}
               {item.status === 'uploading' ? ' · докачка до ' + date(item.expiresAt) : ''}
               {item.reason && item.status !== 'expired' ? ' · ' + label(item.reason) : ''}
@@ -983,9 +1015,9 @@
                   <button type="button" disabled={pending}
                     onclick={() => mutate(itemPath(inventory!.receiptId, item.itemId) + '/retry', 'Получение источника возобновлено.', { importId: item.importId })}>Повторить получение</button>
                 {/if}
-                {#if item.uploadId && item.status === 'uploading' && item.confirmedBytes === item.size}
+                {#if item.uploadId && item.status === 'uploading' && item.confirmedBytes === item.size && (!item.finalization || item.finalization === 'failed')}
                   <button type="button" disabled={pending}
-                    onclick={() => mutate('/api/uploads/' + id(item.uploadId!) + '/complete', 'Оригинал принят.')}>Подтвердить сохранённый файл</button>
+                    onclick={() => mutate('/api/uploads/' + id(item.uploadId!) + '/finalize', 'Файл передан на проверку.')}>Проверить сохранённый файл</button>
                 {/if}
                 {#if item.status !== 'running'}
                   <button type="button" disabled={pending} onclick={() => { excludingItem = item.itemId; exclusionReason = ''; }}>Исключить вход</button>
@@ -1017,13 +1049,18 @@
           {@const filename = inventory.occurrences.find((item) => item.occurrenceId === upload.occurrenceId)?.relativePath ?? 'Файл'}
           <li>
             <strong>{filename}</strong>
-            <p class="meta">{label(upload.status)} · {bytes(upload.confirmedBytes)} из {bytes(upload.size)}{upload.status === 'uploading' ? ' · докачка до ' + date(upload.expiresAt) : ''}</p>
+            <p class="meta">{fileIntakeStatus(upload)} · {bytes(upload.confirmedBytes)} из {bytes(upload.size)}{upload.status === 'uploading' ? ' · докачка до ' + date(upload.expiresAt) : ''}</p>
             {#if upload.status === 'uploading' && upload.size}
               <progress aria-label={'Подтверждённые байты файла ' + filename} value={upload.confirmedBytes} max={upload.size}></progress>
             {/if}
             {#if context.canEdit && upload.status === 'uploading'}
               <div class="actions">
-                <button type="button" disabled={pending} onclick={() => resume(upload)}>Докачать файл</button>
+                {#if !upload.finalization && upload.confirmedBytes < upload.size}
+                  <button type="button" disabled={pending} onclick={() => resume(upload)}>Докачать файл</button>
+                {:else if upload.confirmedBytes === upload.size && (!upload.finalization || upload.finalization === 'failed')}
+                  <button type="button" disabled={pending}
+                    onclick={() => mutate('/api/uploads/' + id(upload.uploadId) + '/finalize', 'Файл передан на проверку.')}>Проверить сохранённый файл</button>
+                {/if}
                 <button type="button" disabled={pending} onclick={() => mutate('/api/uploads/' + id(upload.uploadId) + '/cancel', 'Пустая передача отменена.')}>Отменить декларацию</button>
               </div>
             {/if}

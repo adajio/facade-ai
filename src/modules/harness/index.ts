@@ -15,6 +15,7 @@ import { provisionCustomerProjects, type CustomerRouteGrant } from './customer-p
 import type { ModelTransport } from '../gateway/types.js';
 import { startImports } from '../imports/index.js';
 import { createIntakeStorage } from '../intake/blob.js';
+import { processNextIntakeFinalization } from '../intake/uploads.js';
 import { createRuntimePdfService } from '../pdf/index.js';
 import { isReaderId } from '../pdf/service.js';
 import { ReaderError } from '../pdf/types.js';
@@ -283,6 +284,7 @@ export async function startWorker(context: WorkerContext, test?: ManagedTestOpti
       return false;
     }));
     lanes.push(
+      poll('intake finalization', () => processNextIntakeFinalization(db, storage)),
       poll('local reader and index',async()=>{
         for(let index=0;index<localReads.length;index++) {
           const run=localReads[nextLocal];
