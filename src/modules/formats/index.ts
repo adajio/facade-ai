@@ -160,10 +160,21 @@ function adapter(format: Format): ReaderAdapter {
     : format === "dwg" ? dwgReaderProfile : format === "doc" ? "formats-1.1.4" : readerVersion;
   const fonts = format === "dwg" ? dwgFontAssets() : undefined;
   let configured: ReturnType<typeof converterFor> | undefined;
-  const resolve = () => legacy ? configured ??= converterFor(legacy).catch((error) => {
-    configured = undefined;
-    throw error;
-  }) : undefined;
+  let retryAfter = 0;
+  const resolve = () => {
+    if (!legacy || Date.now() < retryAfter) return undefined;
+    return configured ??= converterFor(legacy).then(converter => {
+      if (!converter) {
+        configured = undefined;
+        // The broker may still be starting. Share the next probe across readers.
+        retryAfter = Date.now() + 5_000;
+      }
+      return converter;
+    }).catch(error => {
+      configured = undefined;
+      throw error;
+    });
+  };
   const version = async () => {
     const converter = await resolve();
     const identity = converter?.format === "dwg" ? converter.identity : converter?.id;

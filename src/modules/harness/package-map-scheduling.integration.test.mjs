@@ -57,6 +57,12 @@ test('unattempted intake maps before historical retries, which run in deadline o
     ($2,'dwg_index_identity_changed',clock_timestamp()-interval '30 seconds'),
     ($3,'reader_resource_wait',clock_timestamp()+interval '1 hour')`,
   [previousOldest.versionId,retryLongest.versionId,previousWaiting.versionId]);
+  const settledProfileRetry = await accept(owner.previous,'dwg-broker-ready.pdf',10);
+  await db.query(`INSERT INTO harness_package_maps(project_id,version_id,fingerprint,reader_version,
+    requested_reader_version,format,physical_limitation) VALUES($1,$2,$3,'fixture-current','fixture-current','dwg','fixture')`,
+  [owner.previous,settledProfileRetry.versionId,hash(settledProfileRetry.versionId)]);
+  await db.query(`INSERT INTO harness_package_map_retries(version_id,reason,retry_at) VALUES
+    ($1,'dwg_converter_unavailable',clock_timestamp()-interval '1 second')`, [settledProfileRetry.versionId]);
   const attempts = [];
   const readerVersion = 'fixture-current';
   const reader = {
@@ -82,8 +88,9 @@ test('unattempted intake maps before historical retries, which run in deadline o
   assert.equal(await next(),true);
   assert.equal(await next(),true);
   assert.equal(await next(),true);
+  assert.equal(await next(),true);
   assert.equal(await next(),false);
-  assert.deepEqual(attempts,[fresh.versionId,previousRemap.versionId,retryLongest.versionId,previousOldest.versionId]);
+  assert.deepEqual(attempts,[fresh.versionId,previousRemap.versionId,retryLongest.versionId,previousOldest.versionId,settledProfileRetry.versionId]);
   assert.deepEqual((await db.query('SELECT version_id FROM harness_package_map_retries')).rows,
     [{version_id:previousWaiting.versionId}]);
 });

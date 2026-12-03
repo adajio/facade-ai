@@ -97,7 +97,8 @@ export async function preparePackageMap(
      WHERE ${enabledProject('$2')}
        AND NOT COALESCE(${pinnedDwgPredecessorSql('m','expected.predecessor_versions','expected.predecessor_before')},false)
        AND (m.version_id IS NULL OR m.requested_reader_version IS DISTINCT FROM effective.version
-         OR m.physical_basis_id IS NULL AND m.physical_limitation IS NULL)
+         OR m.physical_basis_id IS NULL AND m.physical_limitation IS NULL
+         OR retry.reason='dwg_converter_unavailable')
        AND (retry.retry_at IS NULL OR retry.retry_at<=clock_timestamp())
      ORDER BY (m.version_id IS NOT NULL OR retry.version_id IS NOT NULL),
        coalesce(retry.retry_at,j.created_at),j.created_at,j.id LIMIT 1`, [JSON.stringify(versions), [...packageProjects], JSON.stringify(legacyDxfGroupHold), dxfRecoveryVersionPatterns, rasterDimensionLimit, JSON.stringify(legacyDxfEncodingHold)]);

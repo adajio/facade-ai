@@ -31,6 +31,7 @@
   const transferPhases = {
     hashing: 'Проверка контрольной суммы',
     transfer: 'Подтверждено сервером',
+    retrying: 'Повторяем передачу части',
     finalizing: 'Сохраняем оригинал в хранилище',
   };
   const receiptFilters = Object.entries(workReceiptFilters) as [WorkReceiptFilter, string][];
