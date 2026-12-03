@@ -600,10 +600,11 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
     assert.equal(last.value.code, 'last_org_admin');
   });
 
-  await t.test('configured pair can view each other’s new projects', async (t) => {
+  await t.test('configured pairs and directed viewers can read new projects', async (t) => {
     const pair = ['project-owner-a', 'project-owner-b'];
+    const extraViewer = 'project-extra-viewer';
     const administrator = await login('owner');
-    const pairIds = await Promise.all(pair.map(async (name) => {
+    const [firstId, secondId, extraId] = await Promise.all([...pair, extraViewer].map(async (name) => {
       const userId = await invite(name, administrator);
       await request(`/users/${userId}`, {
         auth: administrator, method: 'PATCH', key: `create-right:${name}`, version: 2,
@@ -611,25 +612,36 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
       });
       return userId;
     }));
+    const pairIds = [firstId, secondId];
     const sessions = await Promise.all(pair.map((name) => login(name)));
+    const extraSession = await login(extraViewer);
     const before = (await request('/projects', {
       auth: sessions[0], method: 'POST', key: 'before-pair', body: { mode: 'intake', name: 'before pair' }, status: 201,
     })).value;
 
     const previousPair = process.env.FACADE_PROJECT_VIEWER_PAIR;
+    const previousLinks = process.env.FACADE_PROJECT_VIEWER_LINKS;
     process.env.FACADE_PROJECT_VIEWER_PAIR = pairIds.join(',');
+    process.env.FACADE_PROJECT_VIEWER_LINKS = `${secondId}:${extraId},${secondId}:${firstId}`;
     t.after(() => {
       if (previousPair === undefined) delete process.env.FACADE_PROJECT_VIEWER_PAIR;
       else process.env.FACADE_PROJECT_VIEWER_PAIR = previousPair;
+      if (previousLinks === undefined) delete process.env.FACADE_PROJECT_VIEWER_LINKS;
+      else process.env.FACADE_PROJECT_VIEWER_LINKS = previousLinks;
     });
     const pairedApp = await createApi(app.config);
     t.after(() => pairedApp.close());
     const base = await pairedApp.listen({ host: '127.0.0.1', port: 0 });
     const call = (path, options) => request(path, { ...options, base });
     await call(`/projects/${before.id}`, { auth: sessions[1], status: 404 });
+    await call(`/projects/${before.id}`, { auth: extraSession, status: 404 });
     const unpaired = (await call('/projects', {
       auth: administrator, method: 'POST', key: 'unpaired', body: { mode: 'intake', name: 'unpaired' }, status: 201,
     })).value;
+    const extraProject = (await call('/projects', {
+      auth: extraSession, method: 'POST', key: 'extra-owner', body: { mode: 'intake', name: 'from extra viewer' }, status: 201,
+    })).value;
+    for (const auth of sessions) await call(`/projects/${extraProject.id}`, { auth, status: 404 });
 
     for (const [index, auth] of sessions.entries()) {
       const viewer = sessions[1 - index];
@@ -646,7 +658,7 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
       const profile = (await call('/me', { auth: viewer })).value;
       assert.equal(profile.projects.find(({ id }) => id === created.id)?.role, 'viewer');
       const members = (await call(path + '/members', { auth })).value.members;
-      assert.equal(members.length, 2);
+      assert.equal(members.length, index === 0 ? 2 : 3);
       assert.equal(members.find(({ userId }) => userId === pairIds[1 - index])?.role, 'viewer');
       await call(path + '/members', { auth: viewer, status: 403 });
       await call(`/projects/${unpaired.id}`, { auth: viewer, status: 404 });
@@ -655,14 +667,19 @@ test('access v1.1 on Fastify and PostgreSQL', { skip: !enabled, timeout: 240_000
         "SELECT details FROM access_audit WHERE project_id = $1 AND action = 'project.create'",
         [created.id],
       );
-      assert.deepEqual(rows.map(({ details }) => details), [{ automaticViewerId: pairIds[1 - index] }]);
+      const expected = index === 0 ? { automaticViewerId: secondId } : { automaticViewerIds: [firstId, extraId].sort() };
+      assert.deepEqual(rows.map(({ details }) => details), [expected]);
 
       if (index === 1) {
+        assert.deepEqual((await call(path, { auth: extraSession })).value.actions, ['project:read']);
+        await call(path + '/members', { auth: extraSession, status: 403 });
         await call(path + '/members/' + pairIds[0], {
           auth, method: 'DELETE', key: 'remove-paired-viewer', version: created.version,
         });
         assert.deepEqual((await call('/projects', options)).value, created);
         await call(path, { auth: await login(pair[0]), status: 404 });
+      } else {
+        await call(path, { auth: extraSession, status: 404 });
       }
     }
   });

@@ -363,8 +363,39 @@ function configuredViewerPair() {
   throw new Error('FACADE_PROJECT_VIEWER_PAIR must contain two distinct user UUIDs');
 }
 
+function configuredViewers() {
+  const viewers = new Map<string, Set<string>>();
+  function add(owner: string, viewer: string) {
+    const assigned = viewers.get(owner) ?? new Set<string>();
+    assigned.add(viewer);
+    viewers.set(owner, assigned);
+  }
+
+  const [first, second] = configuredViewerPair();
+  if (first && second) {
+    add(first, second);
+    add(second, first);
+  }
+
+  const setting = process.env.FACADE_PROJECT_VIEWER_LINKS?.trim();
+  if (!setting) return viewers;
+  for (const link of setting.split(',')) {
+    try {
+      const ids = link.split(':').map((id) => uuid(id.trim()));
+      if (ids.length === 2 && ids[0] !== ids[1]) {
+        add(ids[0], ids[1]);
+        continue;
+      }
+    } catch (error) {
+      if (!(error instanceof AccessError)) throw error;
+    }
+    throw new Error('FACADE_PROJECT_VIEWER_LINKS must contain comma-separated owner:viewer UUID pairs');
+  }
+  return viewers;
+}
+
 export function registerProjects(app: FastifyInstance, db: Pool) {
-  const viewerPair = configuredViewerPair();
+  const automaticViewers = configuredViewers();
   app.get('/api/me', (request) => listProjects(db, request));
 
   app.post('/api/projects', async (request, reply) => {
@@ -400,16 +431,19 @@ export function registerProjects(app: FastifyInstance, db: Pool) {
          VALUES ($1, $2, $3, 'project_manager')`,
         [actor.organizationId, project.id, actor.userId],
       );
-      const peer = viewerPair.includes(actor.userId) ? viewerPair.find((id) => id !== actor.userId) : undefined;
-      let details: { automaticViewerId: string } | undefined;
-      if (peer) {
-        const { rowCount } = await tx.query(
+      const viewers = automaticViewers.get(actor.userId);
+      let details: { automaticViewerId: string } | { automaticViewerIds: string[] } | undefined;
+      if (viewers?.size) {
+        const { rows } = await tx.query<{ user_id: string }>(
           `INSERT INTO project_memberships (organization_id, project_id, user_id, role)
            SELECT organization_id, $2, id, 'viewer' FROM users
-           WHERE organization_id = $1 AND id = $3 AND state = 'active' AND NOT technical_operator`,
-          [actor.organizationId, project.id, peer],
+           WHERE organization_id = $1 AND id = ANY($3::uuid[]) AND state = 'active' AND NOT technical_operator
+           RETURNING user_id`,
+          [actor.organizationId, project.id, [...viewers]],
         );
-        if (rowCount) details = { automaticViewerId: peer };
+        const assigned = rows.map(({ user_id }) => user_id).sort();
+        if (assigned.length === 1) details = { automaticViewerId: assigned[0] };
+        if (assigned.length > 1) details = { automaticViewerIds: assigned };
       }
       const audit = { projectId: project.id, objectId: project.id, details };
       if (!legacy) {
