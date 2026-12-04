@@ -150,6 +150,7 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
   const expired = await transaction(db, tx => uploads.declareOriginal(tx, storage, {
     ...data, projectId: project, receiptId: legacyReceipt.receiptId, scopeIds: undefined,
   }));
+  assert.equal(expired.parallelParts, 1);
   assert.equal((await snapshot(scopeB)).holds[0].id, expired.holdId);
   const firstPart = pdf.subarray(0, partSize);
   const part = { number: 1, length: partSize, sha256: sha(firstPart) };
@@ -463,6 +464,71 @@ test("durable intake, replay, project holds and private Range over HTTP", { time
     const remote = await inventory(sourcePath);
     assert.equal(remote.sealed, true);
     assert.equal(remote.manifest.items[0].status, "accepted");
+  });
+
+  await t.test("different S3 parts overlap and the last confirmation queues finalization once", async () => {
+    const tail = Buffer.from("parallel intake test tail");
+    const itemId = randomUUID();
+    const sha256 = createHash("sha256").update(firstPart).update(tail).digest("hex");
+    const receipt = await postJson(`/projects/${project}/receipts`, { mode: "once", items: [{
+      itemId, kind: "file", relativePath: "parallel.pdf", size: firstPart.length + tail.length, sha256,
+    }] }, 201);
+    const path = `/receipts/${receipt.receiptId}`;
+    const opened = await postJson(`${path}/manifest/${itemId}/upload`, {}, 201);
+    assert.equal(opened.parallelParts, Math.min(4, Math.floor(128 * 1024 ** 2 / partSize)));
+    const input = { projectId: project, uploadId: opened.uploadId };
+    const started = [];
+    let sessions = 0;
+    let bothStarted;
+    let allowFirst;
+    const overlapping = new Promise(resolve => { bothStarted = resolve; });
+    const releaseFirst = new Promise(resolve => { allowFirst = resolve; });
+    const parallelStorage = { ...storage, multipart: { ...storage.multipart,
+      async start(...args) {
+        sessions++;
+        return storage.multipart.start(...args);
+      },
+      async write(...args) {
+        started.push(args[2]);
+        if (started.length === 2) bothStarted();
+        await Promise.race([overlapping, delay(10_000, undefined, { ref: false }).then(() => {
+          throw new Error("S3 part writes did not overlap");
+        })]);
+        if (args[2] === 1) await releaseFirst;
+        return storage.multipart.write(...args);
+      },
+    } };
+    const write = (number, bytes) => uploads.writePart(db, parallelStorage,
+      { ...input, number, length: bytes.length, sha256: sha(bytes) },
+      Readable.from([bytes]), undefined, undefined, owner.id);
+    const first = write(1, firstPart);
+    const last = write(2, tail);
+    const writes = Promise.allSettled([first, last]);
+    try {
+      await last;
+      const partial = await uploads.getUpload(db, input);
+      assert.deepEqual(partial.parts.map(p => p.number), [2]);
+      assert.equal(partial.finalization, null);
+      assert.equal(sessions, 1);
+    } finally {
+      allowFirst();
+      await writes;
+    }
+    await first;
+    const complete = await uploads.getUpload(db, input);
+    assert.deepEqual(complete.parts.map(p => p.number), [1, 2]);
+    assert.equal(complete.finalization, "queued");
+    assert.equal(await uploads.processNextIntakeFinalization(db, storage), true);
+    assert.equal(await uploads.processNextIntakeFinalization(db, storage), false);
+    const view = await (await get(path + "/inventory")).json();
+    assert.equal(view.sealed, true);
+    const [original] = view.occurrences.filter(item => item.originalId);
+    assert.ok(original);
+    assert.equal(original.sha256, sha256);
+    const { rows: [commands] } = await db.query(`select
+      (select count(*)::int from intake_events where receipt_id=$1 and type='intake.receipt_sealed') as seals,
+      (select count(*)::int from intake_reader_jobs where receipt_id=$1) as jobs`, [receipt.receiptId]);
+    assert.deepEqual(commands, { seals: 1, jobs: 1 });
   });
 
   await t.test("background finalization survives loss of the browser session and handles revoked project access", async () => {

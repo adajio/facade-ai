@@ -10,7 +10,8 @@ import { confirmedWordPackageMime } from "../imports/policy.js";
 import { queueArchive } from "../imports/archive-queue.js";
 import { importScratchUnwrittenBytes } from "../imports/reserve.js";
 import {
-  freeBytes, MAX_RECEIPT_BYTES, MIN_S3_PART_SIZE, partsStream, removeParts, verifyOriginal, verifyPart, withVerifiedPart,
+  freeBytes, MAX_RECEIPT_BYTES, MIN_S3_PART_SIZE, PART_BUFFER_BUDGET, partsStream, removeParts, verifyOriginal, verifyPart,
+  withVerifiedPart,
 } from "./blob.js";
 import type { IntakeStorage } from "./blob.js";
 import { conflict, IntakeError, invalid, notFound } from "./errors.js";
@@ -221,6 +222,7 @@ async function uploadView(db: Queryable, upload: UploadRow) {
     size: Number(upload.size),
     sha256: upload.sha256,
     partSize: upload.part_size,
+    parallelParts: upload.s3_multipart ? Math.max(1, Math.min(4, Math.floor(PART_BUFFER_BUDGET / upload.part_size))) : 1,
     expiresAt: upload.expires_at,
     parts: parts.map(({ number, offset, length, sha256 }) => ({ number, offset, length, sha256 })),
     confirmedBytes: parts.reduce((total, part) => total + part.length, 0),
@@ -234,15 +236,16 @@ export async function getUpload(db: Queryable, input: UploadContext) {
 }
 
 const uploadLock = "hashtextextended('intake/upload/' || $1::text, 0)";
+const partLock = "hashtextextended('intake/part/' || $1::text || '/' || $2::text, 0)";
 const partStorageTimeout = 180_000;
 
 type UploadOperation<T> = (tx: PoolClient, signal: AbortSignal) => Promise<T>;
 
-async function waitForUploadLock<T>(db: Pool, uploadId: string, action: UploadOperation<T>): Promise<T> {
+async function waitForUploadLock<T>(db: Pool, uploadId: string, action: UploadOperation<T>, partNumber?: number): Promise<T> {
   const deadline = Date.now() + 20_000;
   for (;;) {
     try {
-      return await withUploadLock(db, uploadId, action);
+      return await withUploadLock(db, uploadId, action, partNumber);
     } catch (error) {
       if (!(error instanceof IntakeError && error.code === "upload_busy") || Date.now() >= deadline) throw error;
     }
@@ -251,9 +254,11 @@ async function waitForUploadLock<T>(db: Pool, uploadId: string, action: UploadOp
   }
 }
 
-async function withUploadLock<T>(db: Pool, uploadId: string, action: UploadOperation<T>): Promise<T> {
+async function withUploadLock<T>(db: Pool, uploadId: string, action: UploadOperation<T>, partNumber?: number): Promise<T> {
   const tx = await db.connect();
+  const mode = partNumber === undefined ? "" : "_shared";
   let locked = false;
+  let partLocked = false;
   let releaseError: Error | undefined;
   const controller = new AbortController();
   const onConnectionError = (error: Error) => {
@@ -263,21 +268,46 @@ async function withUploadLock<T>(db: Pool, uploadId: string, action: UploadOpera
   tx.on("error", onConnectionError);
   try {
     const { rows: [{ acquired }] } = await tx.query<{ acquired: boolean }>(
-      `SELECT pg_try_advisory_lock(${uploadLock}) AS acquired`, [uuid(uploadId)],
+      `SELECT pg_try_advisory_lock${mode}(${uploadLock}) AS acquired`, [uuid(uploadId)],
     );
     locked = acquired;
     if (!locked) conflict("upload_busy", "Upload is processing another operation");
+    if (partNumber !== undefined) {
+      const { rows: [result] } = await tx.query<{ acquired: boolean }>(
+        `SELECT pg_try_advisory_lock(${partLock}) AS acquired`, [uploadId, partNumber],
+      );
+      partLocked = result.acquired;
+      if (!partLocked) conflict("upload_busy", "Upload part is being processed");
+    }
     return await action(tx, controller.signal);
   } finally {
     if (locked && !releaseError) {
       try {
-        await tx.query(`SELECT pg_advisory_unlock(${uploadLock})`, [uploadId]);
+        if (partLocked) await tx.query(`SELECT pg_advisory_unlock(${partLock})`, [uploadId, partNumber]);
+        await tx.query(`SELECT pg_advisory_unlock${mode}(${uploadLock})`, [uploadId]);
       } catch {
         releaseError = new Error("Upload connection lost");
       }
     }
     tx.off("error", onConnectionError);
     tx.release(releaseError);
+  }
+}
+
+// Different parts run under shared advisory locks. Serialize only S3 session creation and
+// recording confirmations, so simultaneous final parts cannot both miss the enqueue.
+async function withUploadRow<T>(tx: PoolClient, uploadId: string, action: (session: string | null) => Promise<T>): Promise<T> {
+  await tx.query("BEGIN");
+  try {
+    const { rows: [upload] } = await tx.query<{ s3_upload_id: string | null }>(
+      "SELECT s3_upload_id FROM intake_uploads WHERE id=$1 FOR UPDATE", [uploadId],
+    );
+    const result = await action(upload.s3_upload_id);
+    await tx.query("COMMIT");
+    return result;
+  } catch (error) {
+    await tx.query("ROLLBACK").catch(() => undefined);
+    throw error;
   }
 }
 
@@ -296,6 +326,8 @@ export async function writePart(
   const { uploadId, number, length } = input;
   const sha256 = checksum(input.sha256);
   if (!Number.isSafeInteger(number) || number < 1) invalid("invalid_part_number", "Parts are numbered from one");
+  const declared = await readUpload(db, input);
+  if (!declared) notFound();
   return await waitForUploadLock(db, uploadId, async (tx, signal) => {
     await authorize?.(tx);
     const upload = await readUpload(tx, input);
@@ -318,12 +350,12 @@ export async function writePart(
       s3Etag = await withVerifiedPart(inputStream, identity, onBytesRead, async (body) => {
         const key = objectKey(upload);
         const storageSignal = AbortSignal.any([signal, AbortSignal.timeout(partStorageTimeout)]);
-        let session = upload.s3_upload_id;
-        if (!session) {
-          session = await storage.multipart.start(key, { size, sha256: upload.sha256 }, storageSignal);
-          // Persist the S3 session before sending any parts. The session-level lock serializes retries.
-          await tx.query("UPDATE intake_uploads SET s3_upload_id=$2 WHERE id=$1", [uploadId, session]);
-        }
+        const session = upload.s3_upload_id ?? await withUploadRow(tx, uploadId, async current => {
+          if (current) return current;
+          const created = await storage.multipart.start(key, { size, sha256: upload.sha256 }, storageSignal);
+          await tx.query("UPDATE intake_uploads SET s3_upload_id=$2 WHERE id=$1", [uploadId, created]);
+          return created;
+        });
         return await storage.multipart.write(key, session, number, body, storageSignal);
       });
     } else {
@@ -331,7 +363,7 @@ export async function writePart(
     }
     if (!previous) {
       await authorize?.(tx);
-      await tx.query(
+      const confirm = () => tx.query(
         `WITH confirmed AS (
           INSERT INTO intake_parts (upload_id, number, byte_offset, length, sha256, s3_etag)
           VALUES ($1, $2, $3, $4, $5, $9) RETURNING upload_id, number, length
@@ -347,9 +379,11 @@ export async function writePart(
         FROM confirmed`,
         [uploadId, number, offset, length, sha256, upload.project_id, upload.receipt_id, finalizeActorId ?? null, s3Etag],
       );
+      if (upload.s3_multipart) await withUploadRow(tx, uploadId, confirm);
+      else await confirm();
     }
     return { number, offset, length, sha256 };
-  });
+  }, declared.s3_multipart ? number : undefined);
 }
 
 function detectMediaType(header: Buffer): string {
