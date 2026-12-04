@@ -118,3 +118,9 @@ test('CheaperInference is allowed only on its exact authority in explicitly sele
     assert.deepEqual(lookups, allowed ? ['api.cheaperinference.com'] : []);
   }
 });
+
+test('Google Drive API requires the explicit opt-in import profile', () => {
+  assert.ok(allowlists.import.includes('mds.storage.yandex.net'));
+  assert.ok(!allowlists.import.includes('www.googleapis.com'));
+  assert.deepEqual(allowlists['import+google-drive'], [...allowlists.import, 'www.googleapis.com']);
+});

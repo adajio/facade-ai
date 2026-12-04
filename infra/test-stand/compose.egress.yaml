@@ -24,7 +24,7 @@ services:
   import-egress:
     <<: *proxy
     profiles: [public-import]
-    command: ["import"]
+    command: ["${FACADE_STAND_IMPORT_EGRESS:-import}"]
     networks:
       import-private:
         interface_name: priv0

@@ -1,6 +1,10 @@
 const ruNumber = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 });
 const ruDate = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
 const labels: Record<string, string> = {
+  google_drive_key_unavailable: 'Импорт из Google Drive пока недоступен',
+  google_drive_unsupported_file: 'Для документа Google Workspace нужен экспорт в файл',
+  remote_inaccessible: 'Источник недоступен по публичной ссылке',
+  remote_unreachable: 'Не удалось связаться с хранилищем',
   raster_signature_unsupported: 'Формат изображения не поддерживается. Доступно чтение JPEG, PNG и TIFF',
   raster_invalid_or_unreadable: 'Не удалось декодировать исходное изображение',
   raster_dimension_limit: 'Размер изображения в пикселях превышает доступный предел',

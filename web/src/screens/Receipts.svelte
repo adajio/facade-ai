@@ -869,7 +869,7 @@
         <label>Способ передачи<select aria-label="Способ передачи" bind:value={channel} onchange={() => { draft = undefined; files = []; }} disabled={pending}>
           <option value="file">Файлы или архивы</option>
           <option value="folder">Папка</option>
-          {#if !resumeItems}<option value="link">Публичная ссылка Яндекс.Диска</option>{/if}
+          {#if !resumeItems}<option value="link">{formats?.channels?.includes('google_drive') ? 'Публичная ссылка Яндекс.Диска или Google Drive' : 'Публичная ссылка Яндекс.Диска'}</option>{/if}
         </select></label>
       {/if}
       {#if channel === 'link'}
@@ -999,7 +999,7 @@
       <ul class="plain-list">
         {#each inventory.manifest.items as item (item.itemId)}
           <li>
-            <strong>{item.relativePath ?? 'Публичная ссылка Яндекс.Диска'}</strong>
+            <strong>{item.relativePath ?? 'Публичная ссылка'}</strong>
             <p class="meta">
               {fileIntakeStatus(item)}
               {item.size === null ? '' : ' · ' + bytes(item.confirmedBytes) + ' из ' + bytes(item.size)}
