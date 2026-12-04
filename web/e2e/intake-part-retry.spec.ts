@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { Commands } from '../src/lib/commands';
 import { Api, ApiError } from '../src/lib/http';
 import { sendFile, type Upload, type UploadProgress } from '../src/lib/intake';
+import { UploadParallelism } from '../src/lib/upload-parallelism';
 
 const checksum = (text: string) => createHash('sha256').update(text).digest('hex');
 const file = new File(['ABCD'], 'sample.zip');
@@ -134,4 +135,69 @@ test('После обрыва на части 56 загрузка дожидае
   }
   expect(requested).toEqual([56, 56, 56, 56, 56, 57, 58, 59, 60]);
   expect(phases.has('waiting')).toBeTruthy();
+});
+
+function measure(parallelism: UploadParallelism) {
+  const signal = new AbortController().signal;
+  let now = 0;
+  return async (count: number, interval: number) => {
+    for (let i = 0; i < count; i++) {
+      const generation = await parallelism.acquire(signal);
+      now += interval;
+      parallelism.accepted(16 * 1024 ** 2, generation, now);
+      parallelism.release();
+    }
+  };
+}
+
+test('Параллельность растёт до четырёх при росте скорости и снижается при замедлении', async () => {
+  const parallelism = new UploadParallelism(4);
+  const confirm = measure(parallelism);
+  expect(parallelism.limit).toBe(2);
+  await confirm(5, 100);
+  expect(parallelism.limit).toBe(1);
+  await confirm(3, 200);
+  expect(parallelism.limit).toBe(2);
+  await confirm(5, 100);
+  expect(parallelism.limit).toBe(3);
+  await confirm(7, 70);
+  await confirm(6, 70);
+  expect(parallelism.limit).toBe(4);
+  await confirm(9, 50);
+  await confirm(8, 120);
+  expect(parallelism.limit).toBe(3);
+});
+
+test('При одинаковой скорости браузер удерживает один запрос', async () => {
+  const parallelism = new UploadParallelism(4);
+  const confirm = measure(parallelism);
+  await confirm(5, 100);
+  await confirm(3, 100);
+  expect(parallelism.limit).toBe(1);
+  await confirm(6, 100);
+  expect(parallelism.limit).toBe(2);
+  await confirm(5, 100);
+  expect(parallelism.limit).toBe(1);
+});
+
+test('При сбое новые PUT ждут, пока активные запросы освободят сниженный лимит', async () => {
+  const parallelism = new UploadParallelism(4);
+  const signal = new AbortController().signal;
+  await parallelism.acquire(signal);
+  await parallelism.acquire(signal);
+  parallelism.retry();
+  expect(parallelism.limit).toBe(1);
+  let started = false;
+  const queued = parallelism.acquire(signal).then(() => { started = true; });
+  parallelism.release();
+  await Promise.resolve();
+  expect(started).toBe(false);
+  const abort = new AbortController();
+  const cancelled = parallelism.acquire(abort.signal);
+  abort.abort();
+  await expect(cancelled).rejects.toHaveProperty('name', 'AbortError');
+  parallelism.release();
+  await queued;
+  expect(started).toBe(true);
+  parallelism.release();
 });
