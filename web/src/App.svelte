@@ -24,6 +24,7 @@
   let sessionEpoch = $state(0);
   let notice = $state('');
   let lastVerified = 0;
+  let verifiedAccess: { userId: string; project?: Pick<Project, 'id' | 'scopeId' | 'actions'> } | undefined;
   let activeLocation = window.location.pathname + window.location.search;
   let check: AbortController | undefined;
   let lease: ReturnType<typeof setTimeout> | undefined;
@@ -31,16 +32,21 @@
   const api = new Api(expired);
   const transfers = setIntakeTransfers(new IntakeTransfers(new Api(expired)));
 
-  function clear() {
+  function clearView() {
     pageCache.clear();
     check?.abort();
     clearTimeout(lease);
-    transfers.clear();
     api.reset();
     session = undefined;
     project = undefined;
     sessionEpoch += 1;
     lastVerified = 0;
+  }
+
+  function clear() {
+    clearView();
+    verifiedAccess = undefined;
+    transfers.clear();
   }
 
   function replace(path: string) {
@@ -83,8 +89,9 @@
     if (!['login', 'reset', 'invite'].includes(route.page)) replace('/login?next=' + encodeURIComponent(next));
   }
 
-  function lockScreen(next: 'checking' | 'denied' | 'offline') {
-    clear();
+  function lockScreen(next: 'checking' | 'denied' | 'offline', reason: 'access' | 'connectivity' = 'access') {
+    if (reason === 'connectivity') clearView();
+    else clear();
     screenState = next;
     masked = false;
   }
@@ -102,7 +109,7 @@
     if (foreground) masked = true;
     try {
       const fresh = await api.json<Session>('/api/me', { signal });
-      if (session && session.user.id !== fresh.user.id) {
+      if (verifiedAccess && verifiedAccess.userId !== fresh.user.id) {
         clear();
         await verify(true);
         return;
@@ -132,8 +139,9 @@
       }
       signal.throwIfAborted();
       if (page !== route.page || projectId !== route.projectId) return;
-      if (project && next && project.id === next.id &&
-          (project.scopeId !== next.scopeId || JSON.stringify(project.actions) !== JSON.stringify(next.actions))) {
+      const previous = verifiedAccess?.project;
+      if (previous && next && previous.id === next.id &&
+          (previous.scopeId !== next.scopeId || JSON.stringify(previous.actions) !== JSON.stringify(next.actions))) {
         // Drop the mounted workspace and pending responses when role permissions change.
         pageCache.clear();
         transfers.clear();
@@ -141,6 +149,10 @@
         api.setCsrf(fresh.csrfToken);
         sessionEpoch += 1;
       }
+      verifiedAccess = {
+        userId: fresh.user.id,
+        project: next && { id: next.id, scopeId: next.scopeId, actions: next.actions },
+      };
       transfers.api.setCsrf(fresh.csrfToken);
       session = fresh;
       project = next;
@@ -149,14 +161,14 @@
       lastVerified = Date.now();
       clearTimeout(lease);
       lease = setTimeout(() => {
-        if (Date.now() - lastVerified >= VIEW_LEASE) lockScreen('offline');
+        if (Date.now() - lastVerified >= VIEW_LEASE) lockScreen('offline', 'connectivity');
       }, VIEW_LEASE);
     } catch (error) {
       if (controller.signal.aborted || interrupted(error)) return;
       if (denied(error)) {
         lockScreen('denied');
       } else if (foreground || Date.now() - lastVerified >= VIEW_LEASE) {
-        lockScreen('offline');
+        lockScreen('offline', 'connectivity');
       }
     } finally {
       if (check === controller) check = undefined;
@@ -254,7 +266,7 @@
     if (channel) channel.onmessage = authChanged;
     const regain = () => {
       if (document.visibilityState === 'hidden') return;
-      if (lastVerified && Date.now() - lastVerified >= VIEW_LEASE) lockScreen('checking');
+      if (lastVerified && Date.now() - lastVerified >= VIEW_LEASE) lockScreen('checking', 'connectivity');
       void verify(masked || screenState !== 'ready');
     };
     const pageHide = () => {
