@@ -183,7 +183,7 @@ API и worker получат существующий Unix-сокет броке
 
 Для разрешённого публичного импорта выполните `infra/test-stand/stand run-public-import "$image" "$db_env"`.
 Worker получает `FACADE_IMPORT_HTTPS_PROXY` и собственную сеть до этого прокси. Разрешены только `cloud-api.yandex.net`,
-`downloader.disk.yandex.ru` и `downloader.disk.yandex.net` на 443. Клиент проверяет URL и редиректы, прокси проверяет
+`downloader.disk.yandex.ru`, `downloader.disk.yandex.net` и `mds.storage.yandex.net` на 443. Клиент проверяет URL и редиректы, прокси проверяет
 и закрепляет публичный IPv4, TLS остаётся сквозным. В собранном образе присутствует явный CONNECT-транспорт импорта.
 Включение импорта оставляет OpenRouter закрытым.
 
