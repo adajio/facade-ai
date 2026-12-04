@@ -40,13 +40,13 @@ test('От первого комплекта до заключения по ор
     { name: secondName, mode: 'intake' }), 'Второй проект');
   await page.goto('/projects');
   await page.getByRole('searchbox').fill(secondName);
-  const row = page.getByRole('row').filter({ hasText: secondName });
+  const row = page.getByRole('region', {name: 'Доступные проекты'}).getByRole('listitem').filter({ hasText: secondName });
   await expect(row).toContainText('Ожидается первый комплект');
   await row.getByRole('link').click();
   await expect(page).toHaveURL(new RegExp(secondProject.id + '/overview'));
   await page.goBack();
   await expect(page.getByRole('searchbox')).toHaveValue(secondName);
-  await expect(page.getByRole('row').filter({hasText: secondName})).toHaveCount(1);
+  await expect(row).toHaveCount(1);
   await page.getByRole('searchbox').fill('');
   await page.getByRole('button', { name: 'Создать проект' }).click();
   await page.getByLabel('Название проекта').fill(unique('Рабочий маршрут'));
@@ -128,4 +128,9 @@ test('От первого комплекта до заключения по ор
   await expect(page.getByRole('button', { name: 'Создать письмо из выбранных пунктов' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Проверить комплектность' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('letters.png') });
+  await page.getByRole('link', {name: 'Обзор', exact: true}).click();
+  const decision = page.getByRole('region', {name: 'Заключение инженера'});
+  await expect(decision.getByRole('heading', {name: 'Можно начать с ограничениями'})).toBeVisible();
+  await expect(decision).toContainText('Принята проверенная страница. Остальной состав требует сверки.');
+  await page.screenshot({path: info.outputPath('signed-overview.png')});
 });

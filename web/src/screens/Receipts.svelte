@@ -810,9 +810,8 @@
 </script>
 
 <a href={openInventoryLink} bind:this={navigationLink} hidden>К описи</a>
-<WorkProgress slice={progressSlice} {api} canEdit={context.canEdit} refresh={renew} />
 <div class="actions receipt-actions">
-  {#if context.canEdit}<button type="button" class="primary" disabled={pending} onclick={() => startNew()}>Загрузить комплект</button>{/if}
+  {#if context.canEdit && !form}<button type="button" class="primary" disabled={pending} onclick={() => startNew()}>Загрузить комплект</button>{/if}
   {#if continuation && continuation !== activeReceipt}
     <a class="button" href={url(continuation)}>Открыть сохранённое поступление</a>
   {/if}
@@ -831,23 +830,32 @@
 </div>
 
 {#if context.canEdit && (form || (linkedLetter && linkedSent))}
-  <section class="card" aria-labelledby="upload-title">
+  <section class="card intake-sheet" aria-labelledby="upload-title">
     <div class="card-header">
       <h2 id="upload-title">{existing || resumeItems ? 'Продолжить передачу' : linkedLetter ? 'Досылка к письму' : active ? 'Добавить исходные данные' : 'Новое поступление'}</h2>
       {#if capabilities?.maxReceiptBytes}<span class="meta">До {bytes(capabilities.maxReceiptBytes)} на поступление</span>{/if}
     </div>
-    {#if capabilities?.partSize || capabilities?.uploadTtlSeconds}
-      <p class="meta">{[
-        capabilities?.partSize ? 'Размер части ' + bytes(capabilities.partSize) : '',
-        capabilities?.uploadTtlSeconds ? 'Докачка в течение ' + count(capabilities.uploadTtlSeconds) + ' с' : '',
-      ].filter(Boolean).join(' · ')}</p>
-    {/if}
     {#if formats?.archiveFormats?.length}
       <p class="meta">Архивы · {formats.archiveFormats.map((format) => format.toUpperCase()).join(', ')}
         {#if formats.archiveIsolationConfigured === false} · Раскрытие архивов на этом стенде ограничено{/if}
       </p>
     {/if}
     <form onsubmit={transfer} aria-label="Передача исходных данных">
+      {#if !existing}
+        <label>Способ передачи<select aria-label="Способ передачи" bind:value={channel} onchange={() => { draft = undefined; files = []; }} disabled={pending}>
+          <option value="file">Файлы или архивы</option>
+          <option value="folder">Папка</option>
+          {#if !resumeItems}<option value="link">Публичная ссылка Яндекс.Диска</option>{/if}
+        </select></label>
+      {/if}
+      {#if channel === 'link'}
+        <label>Публичная ссылка<input type="url" bind:value={linkUrl} oninput={() => draft = undefined} required disabled={pending} /></label>
+        <Notice message={importError} />
+      {:else if channel === 'folder'}
+        <label>Папка<input type="file" class="file-picker" use:folder multiple required onchange={selectFiles} disabled={pending} /></label>
+      {:else}
+        <label>{existing ? 'Исходный файл' : 'Файлы или архивы'}<input type="file" class="file-picker" multiple={!existing} required onchange={selectFiles} disabled={pending} /></label>
+      {/if}
       {#if !active && !existing && !resumeItems && capabilities?.analysisScenarios?.includes(1)}
         <label>Разбор поступления<select value={analysisScenario} onchange={(event) => {
           selectedAnalysisScenario = event.currentTarget.value === '1' ? 1 : 2;
@@ -864,21 +872,6 @@
             {/each}
           </select></label>
         {/if}
-      {/if}
-      {#if !existing}
-        <label>Способ передачи<select aria-label="Способ передачи" bind:value={channel} onchange={() => { draft = undefined; files = []; }} disabled={pending}>
-          <option value="file">Файлы или архивы</option>
-          <option value="folder">Папка</option>
-          {#if !resumeItems}<option value="link">Публичная ссылка Яндекс.Диска</option>{/if}
-        </select></label>
-      {/if}
-      {#if channel === 'link'}
-        <label>Публичная ссылка<input type="url" bind:value={linkUrl} oninput={() => draft = undefined} required disabled={pending} /></label>
-        <Notice message={importError} />
-      {:else if channel === 'folder'}
-        <label>Папка<input type="file" use:folder multiple required onchange={selectFiles} disabled={pending} /></label>
-      {:else}
-        <label>{existing ? 'Исходный файл' : 'Файлы или архивы'}<input type="file" multiple={!existing} required onchange={selectFiles} disabled={pending} /></label>
       {/if}
       {#if !active && !resumeItems && !linkedLetter}
         <label><input type="checkbox" bind:checked={leaveOpen} onchange={() => draft = undefined} disabled={pending} /> Оставить приём открытым</label>
@@ -1136,6 +1129,16 @@
   {/if}
 {/if}
 
+{#if progressSlice}
+  <details class="summary-disclosure"><summary>Ход проверки комплекта</summary>
+    <WorkProgress slice={progressSlice} {api} canEdit={context.canEdit} refresh={renew} />
+  </details>
+{/if}
+
 <style>
+  .intake-sheet { max-width:860px; border-top:3px solid var(--accent); }
+  .intake-sheet form { max-width:660px; }
+  input.file-picker { border:1px dashed #91a3bc; background:#f5f8fd; padding:15px; min-height:62px; }
+  input::file-selector-button { color:var(--accent-text); background:white; padding:7px 12px; border:1px solid #a8b7cf; border-radius:4px; margin-inline-end:12px; }
   .receipt-actions { margin-bottom: .8rem; }
 </style>

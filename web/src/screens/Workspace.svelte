@@ -9,6 +9,8 @@
   import PreliminaryPackageReview from '../lib/PreliminaryPackageReview.svelte';
   import EvidenceViewer from '../lib/EvidenceViewer.svelte';
   import DualEvidenceViewer from '../lib/DualEvidenceViewer.svelte';
+  import UiIcon from '../lib/UiIcon.svelte';
+  import { projectStageLabel } from '../lib/project-stages';
   import NavRail from '../lib/NavRail.svelte';
   import SplitHandle from '../lib/SplitHandle.svelte';
   import { copy } from '../lib/copy';
@@ -26,10 +28,10 @@
   import Fragments from './Fragments.svelte';
   import Copilot from './Copilot.svelte';
 
-  let { api, project, route, masked, session, signOut, navigate, refresh, onDenied, setDocumentPage, setDocumentCad }: {
+  let { api, project, route, masked, session, signOut, navigate, refresh, onDenied, followSavedAssessment, setDocumentPage, setDocumentCad }: {
     api: Api; project: Project; route: Route; masked: boolean; refresh: (foreground?: boolean) => Promise<void>;
     session: Session; signOut: () => void; navigate: (path: string) => boolean;
-    onDenied: () => void; setDocumentPage: (page?: number) => void; setDocumentCad: (part?: string, entity?: string) => void;
+    onDenied: () => void; followSavedAssessment: (submittedUrl: string) => void; setDocumentPage: (page?: number) => void; setDocumentCad: (part?: string, entity?: string) => void;
   } = $props();
 
   let section = $derived(route.section ?? 'overview');
@@ -102,7 +104,7 @@
 
   $effect(() => {
     const id = projectId;
-    if (masked || !isEngineer(project)) return;
+    if (masked || section !== 'copilot' || !isEngineer(project)) return;
     const stop = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function refreshBudget() {
@@ -125,9 +127,9 @@
   });
 
   $effect(() => {
-    if (section === 'completeness') {
+    if (section === 'completeness' && !route.params.has('packageReview')) {
       const link = scopedUrl(project.id, section, {
-        scope: scopeId, context: route.params.get('context'), filter, revision, slice: pinnedSlice,
+        scope: scopeId, context: route.params.get('context'), filter, revision, slice: pinnedSlice, result:route.params.get('result'), seen:route.params.get('seen'),
       }, objectId);
       lastMatrix = link;
     }
@@ -388,9 +390,9 @@
 <header class="topbar">
   <nav aria-label="Путь к проекту" class="crumbs">
     <a class="brand" href="/projects"><span class="brand-mark" aria-hidden="true"></span> Facade AI</a>
-    <a class="button projects-crumb" href="/projects"><span aria-hidden="true">←</span> Все проекты</a>
+    <a class="projects-crumb" href="/projects">Все проекты</a>
+    <span class="crumb-separator" aria-hidden="true">/</span>
     <span class="project-name" title={project.name}>{project.name}</span>
-    {#if !project.scopeId}<a class="button project-settings" href={scopeLink('settings')}>Настройки проекта</a>{/if}
   </nav>
   {#if section !== 'members' && scopes.length}
     <select class="scope-select" aria-label="Стадия и область" value={scopeId} onchange={chooseScope}>
@@ -403,34 +405,32 @@
       {#if pinnedSlice && projection && pinnedSlice !== projection.sliceId}
         {@const currentQuery = Object.fromEntries([...route.params].filter(([key]) => key !== 'slice'))}
         <a class="sync pending-data" title={copy.newData} href={scopedUrl(project.id, section, currentQuery, route.objectId)}>Есть новые данные</a>
-      {:else}
-        <details class="sync-menu">
-          <summary class="sync" class:sync-error={Boolean(subscriptionError)}><span aria-hidden="true"></span>
-            {subscriptionError ? 'Нет связи' : synchronizedAt ? 'Синхр. OK' : 'Синхронизация…'}
-          </summary>
-          <div class="sync-details">
-            {#if projection}<p>Проверка №{projection.projectionVersion}</p>{/if}
-            {#if synchronizedAt}<p class="meta">Обновлено {new Date(synchronizedAt).toLocaleTimeString('ru-RU')}</p>{/if}
-            {#if subscriptionError}<Notice message={subscriptionError} />{/if}
-            <button type="button" onclick={renew}>{subscriptionError ? 'Повторить' : 'Обновить сейчас'}</button>
-          </div>
-        </details>
+      {:else if subscriptionError}
+        <button class="sync-error" onclick={renew} title={subscriptionError}>Нет связи · Повторить</button>
       {/if}
     {/if}
-    {#if session.actions?.includes('organization:admin')}<a class="global-action" href="/admin">Администрирование</a>{/if}
-    {#if session.actions?.includes('operator:diagnose')}<a class="global-action" href="/operator">Операции</a>{/if}
-    <span class="user-name">{session.user.displayName ?? session.user.name ?? session.user.login}</span>
-    <button type="button" class="quiet" onclick={signOut}>Выйти</button>
+    <details class="sync-menu"><summary class="account-toggle" aria-label="Меню пользователя">
+      <UiIcon name="user" size={17}/><span>{session.user.displayName ?? session.user.name ?? session.user.login}</span>
+    </summary>
+    <div class="account-menu">
+      {#if !isolatedSection}
+        {#if projection}<small>Проверка №{projection.projectionVersion}</small>{/if}
+        {#if synchronizedAt}<small>Обновлено {new Date(synchronizedAt).toLocaleTimeString('ru-RU')}</small>{/if}
+        <button type="button" onclick={renew}>Обновить сейчас</button>
+      {/if}
+      {#if session.actions?.includes('organization:admin')}<a href="/admin">Администрирование</a>{/if}
+      {#if session.actions?.includes('operator:diagnose')}<a href="/operator">Операции</a>{/if}
+      <button type="button" onclick={signOut}>Выйти</button>
+    </div></details>
   </div>
 </header>
 <div class="workspace" class:collapsed={effectiveCollapsed}>
-  <NavRail {project} {section} collapsed={effectiveCollapsed} toggle={toggleRail} link={scopeLink} counts={navCounts}
-    budget={copilotBudget} />
+  <NavRail {project} {section} collapsed={effectiveCollapsed} toggle={toggleRail} link={scopeLink} counts={navCounts} />
   <main id="main" class="work-main" tabindex="-1">
     <div class="heading">
       <div>
-        <h1>{reviewSection ? 'Комплектность' : sections[section]}</h1>
-        {#if project.catalog}<p>{project.catalog.name} · версия {project.catalog.revision}</p>{/if}
+        {#if section === 'overview' && project.stage}<p class="stage-name">{projectStageLabel(project.stage)}</p>{/if}
+        <h1>{section === 'overview' ? project.name : reviewSection ? 'Комплектность' : sections[section]}</h1>
       </div>
       {#if section !== 'members' && available(project, 'project:manage') && (!project.intakeMode || scopes.length)}
         <button type="button" onclick={() => scopeForm = !scopeForm}>Добавить область</button>
@@ -469,19 +469,27 @@
             <Overview {api} {context} {projection} {renew} open={openEvidence} />
           {:else if section === 'receipts'}
             <Receipts {api} {context} {projection} {renew} open={openEvidence} />
+          {:else if section === 'completeness' && showPreliminary && route.params.get('packageReview')}
+            {#key route.params.get('packageReview')}
+              <PreliminaryPackageReview {api} projectId={project.id} {refreshKey} mode="review"
+                pinnedId={route.params.get('packageReview')!} statusQuery={route.params.get('result')}/>
+            {/key}
           {:else if section === 'completeness'}
             {#if project.intakeMode && (!scopeId || route.params.has('context')) && !project.scopeId}
-              <FacadeAssessment {api} {context} {renew} {triage} {chooseTriage}
+              <FacadeAssessment {api} {context} {renew} {followSavedAssessment} {triage} {chooseTriage}
                 refreshProject={() => refresh()} open={openEvidence} />
             {:else}
               <Completeness {api} {context} {renew} {triage} {chooseTriage} open={openEvidence} />
             {/if}
             {#if showPreliminary}
-              {#key project.id}<PreliminaryPackageReview {api} projectId={project.id} {refreshKey} mode="review" />{/key}
+              <details class="summary-disclosure">
+                <summary>История разборов поступления</summary>
+                {#key project.id}<PreliminaryPackageReview {api} projectId={project.id} {refreshKey} mode="review" />{/key}
+              </details>
             {/if}
           {:else if section === 'questions' || section === 'facts'}
             {#if project.intakeMode && (!scopeId || route.params.has('context')) && !project.scopeId}
-              <FacadeAssessment {api} {context} {renew} mode={section} refreshProject={() => refresh()} open={openEvidence} />
+              <FacadeAssessment {api} {context} {renew} {followSavedAssessment} mode={section} refreshProject={() => refresh()} open={openEvidence} />
             {:else}
               <Questions {api} {context} mode={section} {renew} open={openEvidence} />
             {/if}
@@ -527,31 +535,33 @@
 </div>
 
 <style>
-  .topbar { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 12px;
-    min-height: 52px; padding: 4px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  .crumbs, .topbar-actions { display: flex; align-items: center; gap: 12px; min-width: 0; }
-  .crumbs a, .global-action { text-decoration: none; }
-  .project-name, .user-name { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; max-width: 22ch; }
-  .project-name { font-weight: 650; }
-  .topbar-actions { margin-inline-start: auto; font-size: .87rem; }
-  .scope-select { width: auto; max-width: min(30vw, 38ch); }
-  .sync-menu { position: relative; }
-  .sync { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; min-height: 40px; }
-  .sync span { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-  .sync-error span { background: var(--danger); }
-  .pending-data { color: var(--warn-text); }
-  .sync-details { position: absolute; top: 100%; right: 0; width: max-content; max-width: min(320px, 75vw); padding: 12px;
-    border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
-  .sync-details p { margin-bottom: 6px; }
+  .topbar { position:sticky; top:0; z-index:4; display:flex; align-items:center; gap:14px; min-height:52px; padding:4px 20px; background:var(--surface); border-bottom:1px solid var(--line); }
+  .crumbs,.topbar-actions { display:flex; align-items:center; gap:14px; min-width:0; }
+  .crumbs a { text-decoration:none; }
+  .crumbs .brand { margin-right:16px; }
+  .projects-crumb { white-space:nowrap; color:var(--muted); }
+  .crumb-separator { color:var(--muted); }
+  .project-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.88rem; }
+  .topbar-actions { margin-inline-start:auto; }
+  .scope-select { width:auto; max-width:min(30vw,38ch); }
+  .pending-data,.sync-error { color:var(--warn-text); }
+  .sync-menu { position:relative; }
+  .account-toggle { display:flex; align-items:center; padding:8px; min-height:40px; cursor:pointer; background:transparent; border:0; gap:7px; font-size:.83rem; }
+  .account-menu { position:absolute; inset:100% 0 auto auto; display:grid; background:white; z-index:5; margin:0; min-width:185px; border:1px solid var(--line); padding:8px; border-radius:8px; color:var(--ink); box-shadow:0 8px 28px #142a401c; }
+  .account-toggle::-webkit-details-marker { display:none; }
+  .account-menu :is(a,button,small) { padding:9px 10px; }
+  .account-menu :is(a,button) { text-align:start; justify-content:start; color:var(--ink); background:transparent; text-decoration:none; border:0; }
+  .account-menu :is(a,button):hover { background:var(--field); }
+  .stage-name { font-size:.83rem; margin:0 0 .48rem; color:var(--muted); }
   .workspace { min-height: calc(100dvh - 52px); }
   .workspace.collapsed { grid-template-columns: 56px minmax(0, 1fr); }
   .work-main { max-width: 1440px; }
   .work-main:has(.with-evidence) { max-width: none; padding-inline: 12px; }
-  .projects-crumb, .project-settings { flex: none; font-size: .9rem; }
+  .projects-crumb { flex:none; font-size:.88rem; }
   .project-content { --split-target: 40px; --split-rule: 6px; }
   .section-content { min-width: 0; }
   .review-nav { margin-block: 0 12px; border-bottom: 1px solid var(--line); }
-  .review-nav [aria-current] { color: var(--accent-text); border-bottom-color: var(--accent); background: #e5f2ef; }
+  .review-nav [aria-current] { color: var(--accent-text); border-bottom-color: var(--accent); background: var(--tint); }
   .evidence-dock { min-width: 0; }
   .evidence-dock :global(:is(button, .button, summary)) { min-inline-size: 40px; min-block-size: 40px; }
   .evidence-dock :global(summary) { padding-block: 8px; }
@@ -576,15 +586,12 @@
     .layout-toggle { align-self: start; background: var(--surface); flex: none; }
   }
   .evidence-dock:has(:global(.full)) { z-index: 12; }
-  @media (max-width: 1050px) {
-    .brand, .user-name { display: none; }
-    .crumbs { flex-wrap: wrap; }
-  }
-  @media (max-width: 850px) {
-    .topbar { position: static; flex-wrap: wrap; }
-    .crumbs { flex: 1; }
-    .scope-select { max-width: 100%; flex: 1; }
-    .topbar-actions { flex-wrap: wrap; }
-    .global-action { font-size: .82rem; }
+  @media(max-width:1050px) { .crumbs .brand { margin-right:0; } }
+  @media(max-width:850px) {
+    .topbar { position:static; padding:4px 12px; flex-wrap:wrap; gap:4px 10px; }
+    .crumbs { flex:1; gap:7px; }
+    .crumbs .brand { display:none; }
+    .account-toggle span { display:none; }
+    .scope-select { order:3; max-width:100%; }
   }
 </style>

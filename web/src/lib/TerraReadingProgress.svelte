@@ -18,12 +18,15 @@
 </script>
 <script lang="ts">
   import { originalUrl, renderAddress } from './copilot';
-  import PreliminaryStatusBadge from './PreliminaryStatusBadge.svelte';
+  import StartDecision from './StartDecision.svelte';
+  import type { Snippet } from 'svelte';
+  import type { Api } from './http';
+  import { preliminaryStatusLabels, type PreliminaryStatus } from './preliminary-review';
   import { count, date } from './format';
   import { readingStopMessages, readingStopReason } from './reading-stop';
   import { scopedUrl } from './workspace';
   import type { WorkSlice } from './work-slice';
-  let { data, slice, updatedAt, error, canEdit }: { data: TerraReading; slice: WorkSlice; updatedAt?: number; error: string; canEdit: boolean } = $props();
+  let { data, slice, updatedAt, error, canEdit, api, contextId, refreshKey, documents }: { documents?: Snippet; api: Api; contextId: string | null; refreshKey: number; data: TerraReading; slice: WorkSlice; updatedAt?: number; error: string; canEdit: boolean } = $props();
   const receipt = $derived(data.receipt);
   const progress = $derived(data.progress);
   const report = $derived(data.report);
@@ -33,6 +36,11 @@
   const outstandingWindows = $derived(progress ? progress.totalWindows - progress.completed : 0);
   const total = $derived(report ? Object.values(report.summary).reduce((sum, value) => sum + value, 0) : 0);
   const evaluated = $derived(total - (report?.summary.unassessed ?? 0));
+  const results = $derived(report ? [
+    { status:'present', n:report.summary.present }, { status:'partial', n:report.summary.partial },
+    { status:'not_found', n:report.summary.notFound }, { status:'unassessed', n:report.summary.unassessed },
+  ] satisfies {status:PreliminaryStatus; n:number}[] : []);
+  const matrix = $derived(scopedUrl(slice.projectId, 'completeness', {scope:slice.scopeId, context:contextId ?? slice.assessment?.contextId}));
   const holdLabels: Record<string, string> = {
     turn_limit: 'Можно продолжить с сохранённого места',
     turn_limit_final: 'Исчерпан лимит шагов по участку',
@@ -41,59 +49,47 @@
     subscription_outcome_unknown: 'Требуется сверить ответ провайдера'
   };
 </script>
-{#snippet readingStop()}
-  {#if stopReason}
-    <div data-reading-stop>
-      <p role="status">{#if stopReason !== 'operator_stopped'}<strong>Подробное чтение остановлено.</strong> {/if}<span>{readingStopMessages[stopReason]}</span></p>
-      {#if stopReason === 'target_limit' && deep?.limit != null}
-        <p class="meta">Выбрано участков · {count(deep.started)} из {count(deep.limit)} разрешённых.</p>
-      {/if}
-      {#if directed?.callCount != null}
-        <p class="meta">Запросов к системе чтения · {count(directed.callCount)}{directed.callLimit != null ? ' из ' + count(directed.callLimit) : ''}.</p>
-      {/if}
-      {#if stopReason === 'no_useful_change' && directed?.stagnantWindows != null}
-        <p class="meta">Участков подряд без таких изменений · {count(directed.stagnantWindows)}.</p>
-      {/if}
-    </div>
+<div class="outcome-spread">
+  {#if receipt}
+    <StartDecision {api} projectId={slice.projectId} {contextId} version={slice.assessment?.version} {refreshKey}/>
   {/if}
-{/snippet}
-<section class="card terra" aria-labelledby="terra-title">
-  <p class="meta">Стадия 1. Распознавание входящих документов{receipt ? ' · Поступление №' + count(receipt.receiptNumber) : ''}</p>
-  <h2 id="terra-title">Комплектность поступления</h2>
-  {#if error}<p role="alert">Не удалось обновить данные. {error}. Показаны последние полученные сведения.</p>{/if}
-  {#if receipt?.preparation}
-    <p>Готово к чтению {count(receipt.preparation.available)} из {count(receipt.preparation.total)} документов.{#if receipt.preparation.archives} Архивов в описи · {count(receipt.preparation.archives)}.{/if}{#if receipt.preparation.technical} Служебных файлов · {count(receipt.preparation.technical)}.{/if}</p>
-  {/if}
-  {#if receipt?.primaryRequest?.evidenceFiles !== undefined && ['completed', 'published', 'partial'].includes(receipt.primaryRequest.status)}
-    <p>В первичном запросе переданы текст или изображения из {count(receipt.primaryRequest.evidenceFiles)} файлов{receipt.primaryRequest.totalFiles !== undefined ? ' из ' + count(receipt.primaryRequest.totalFiles) : ''}.{#if receipt.primaryRequest.visualFiles} С изображениями · {count(receipt.primaryRequest.visualFiles)}.{/if}</p>
-  {/if}
-  {#if receipt?.primaryRequest?.status === 'unknown'}
-    <p>Ответ первичного запроса не подтверждён. Сохранённые результаты отдельных участков доступны по требованиям.</p>
-  {/if}
-  {#if report}
-    <p class="lead">Предварительные результаты есть по <strong>{count(evaluated)} из {count(total)}</strong> требований.</p>
-    <dl class="outcomes" aria-label="Результаты по требованиям">
-      <div><dt><PreliminaryStatusBadge status="present" /></dt><dd>{count(report.summary.present)}</dd></div>
-      <div><dt><PreliminaryStatusBadge status="partial" /></dt><dd>{count(report.summary.partial)}</dd></div>
-      <div><dt><PreliminaryStatusBadge status="not_found" /></dt><dd>{count(report.summary.notFound)}</dd></div>
-      {#if report.summary.unassessed}<div><dt><PreliminaryStatusBadge status="unassessed" /></dt><dd>{count(report.summary.unassessed)}</dd></div>{/if}
-    </dl>
-    {@render readingStop()}
-    <p>Инженеру нужно сверить основания по требованиям и решить, какие вопросы включить в письмо заказчику.</p>
-    <div class="actions"><a class="button primary" href={scopedUrl(slice.projectId, 'completeness', { scope: slice.scopeId, context: slice.assessment?.contextId })}>Открыть требования и источники</a>{#if report.draftAvailable}<a class="button" href={scopedUrl(slice.projectId, 'letters', { scope: slice.scopeId })}>{report.hasQuestions === false ? 'Посмотреть, почему в письме пока нет вопросов' : 'Открыть черновик письма'}</a>{/if}</div>
-    <p class="meta">Предварительный разбор сохранён {date(report.createdAt)}.</p>
-  {:else if receipt}
-    {@render readingStop()}
-    <p>Разбор по требованиям ещё не готов.</p>
-    <a href={scopedUrl(slice.projectId, 'receipts', { scope: slice.scopeId }, receipt.receiptId)}>Открыть поступление</a>
-  {:else}
-    <p>Поступлений пока нет.</p>
-    {#if canEdit}<a class="button primary" href={scopedUrl(slice.projectId, 'receipts', { scope: slice.scopeId, upload: 1 })}>Загрузить первый комплект</a>{/if}
-  {/if}
-</section>
+  <section class="card results-sheet" aria-labelledby="terra-title">
+    <header><h2 id="terra-title">Комплектность поступления</h2>
+      {#if receipt}<a class="receipt-no" href={scopedUrl(slice.projectId, 'receipts', {scope:slice.scopeId}, receipt.receiptId)}>№ {count(receipt.receiptNumber)}</a>{/if}
+    </header>
+    {#if error}<p role="alert">Не удалось обновить данные. {error}. Показаны последние полученные сведения.</p>{/if}
+    {#if report}
+      <div class="review-total"><strong>{count(evaluated)} <small>/ {count(total)}</small></strong><span>требований с предварительной оценкой</span></div>
+      <div class="distribution" aria-hidden="true">{#each results as item}{#if item.n}<i class={item.status} style:flex={item.n}></i>{/if}{/each}</div>
+      <ul class="outcomes" aria-label="Результаты по требованиям">
+        {#each results as item}<li><a href={scopedUrl(slice.projectId, 'completeness', {packageReview:report.id, result:item.status})}><i class={item.status} aria-hidden="true"></i>{preliminaryStatusLabels[item.status]} <b>{count(item.n)}</b></a></li>{/each}
+      </ul>
+      <div class="actions"><a class="button primary" href={matrix}>Открыть требования и источники</a>
+        {#if report.draftAvailable}<a href={scopedUrl(slice.projectId, 'letters', { scope:slice.scopeId })}>{report.hasQuestions === false ? 'Проверить состав письма' : 'Открыть черновик письма'}</a>{/if}
+      </div>
+    {:else if receipt}
+      <p>Предварительная оценка пока не готова.</p>
+      <a href={matrix}>Открыть требования</a>
+    {:else}
+      <p>Поступлений пока нет.</p>
+      {#if canEdit}<a class="button primary" href={scopedUrl(slice.projectId, 'receipts', {scope:slice.scopeId, upload:1})}>Загрузить первый комплект</a>{/if}
+    {/if}
+  </section>
+</div>
+{#if stopReason}
+  <p class="reading-note" role="status" data-reading-stop><strong>Чтение остановлено.</strong> <span>{readingStopMessages[stopReason]}</span></p>
+{:else if receipt?.primaryRequest?.status === 'unknown'}
+  <p class="reading-note" role="status">Ответ системы чтения пока не подтверждён. Сохранённые основания доступны в требованиях.</p>
+{/if}
+{@render documents?.()}
 {#if receipt}
-  <section class="card terra" aria-labelledby="reading-title">
-    <h2 id="reading-title">Подробное чтение документов</h2>
+  <details class="summary-disclosure reading-detail">
+    <summary>Подробное чтение документов</summary>
+    {#if report}<p class="meta">Разбор сохранён {date(report.createdAt)}.</p>{/if}
+    {#if receipt.primaryRequest?.evidenceFiles !== undefined}<p>В первичном запросе — материалы из {count(receipt.primaryRequest.evidenceFiles)} файлов{receipt.primaryRequest.totalFiles !== undefined ? ' из ' + count(receipt.primaryRequest.totalFiles) : ''}.</p>{/if}
+    {#if directed?.callCount != null}<p>Запросов к системе чтения · {count(directed.callCount)}{directed.callLimit != null ? ' из ' + count(directed.callLimit) : ''}.</p>{/if}
+    {#if stopReason === 'target_limit' && deep?.limit != null}<p>Выбрано участков · {count(deep.started)} из {count(deep.limit)} разрешённых.</p>{/if}
+    {#if stopReason === 'no_useful_change' && directed?.stagnantWindows != null}<p>Участков подряд без таких изменений · {count(directed.stagnantWindows)}.</p>{/if}
     {#if deep && !stopReason}
       <p data-deep-reading>
         {#if deep.reason === 'target_limit'}Адресное чтение остановлено с частичным результатом. Достигнут лимит в {count(deep.limit)} участка на поступление.
@@ -146,8 +142,8 @@
       </details>
     {:else if !deep && !stopReason}<p>Карта участков для чтения пока не готова.</p>{/if}
     {#if updatedAt}<p class="meta">Данные обновлены {new Date(updatedAt).toLocaleTimeString('ru-RU')}.</p>{/if}
-  </section>
-  <details class="card terra">
+  </details>
+  <details class="summary-disclosure">
     <summary>Что принято и подготовлено к чтению</summary>
     <p>Поступление №{count(receipt.receiptNumber)}. {receipt.inventoryOpen ? 'Опись открыта.' : 'Опись закрыта.'}</p>
     <p>На верхнем уровне архивов · {count(receipt.rootArchives)}, отдельных файлов · {count(receipt.rootFiles)}. Вложений первого уровня · {count(receipt.directChildren)}, более глубоких вложений · {count(receipt.deeperChildren)}.</p>
@@ -157,17 +153,26 @@
   </details>
 {/if}
 <style>
-  .terra > :first-child { margin-top: 0; }
-  .terra p { margin: .4rem 0; }
-  .terra h2 { margin: .3rem 0 .7rem; }
-  .terra h3 { margin: 1rem 0 .3rem; font-size: 1rem; }
-  .lead { font-size: 1.1rem; }
-  .outcomes { display: flex; flex-wrap: wrap; gap: 1rem 2rem; margin: 1rem 0; }
-  .outcomes dt { font-size: .9rem; }
-  .outcomes dd { font-variant-numeric: tabular-nums; font-size: 1.75rem; font-weight: 650; line-height: 1.2; margin: .15rem 0 0; }
-  [data-reading-stop] { margin-block: .75rem; padding-inline-start: .7rem; border-inline-start: 2px solid var(--line); }
-  .actions { margin: .8rem 0; }
-  .terra details { margin-top: .9rem; }
-  .latest-reading { height: 10rem; overflow: auto; overscroll-behavior: contain; }
-  blockquote { margin: .4rem 0; padding-left: .8rem; border-left: 3px solid var(--line); }
+  .outcome-spread { display:grid; grid-template-columns:minmax(0,.82fr) minmax(0,1.4fr); gap:16px; }
+  .results-sheet { margin:0; padding:clamp(20px,2.25vw,32px); }
+  .results-sheet:only-child { grid-column:1/-1; }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:.5rem; }
+  header h2 { margin:0; }
+  .receipt-no { color:var(--muted); font: .85rem var(--font-mono); white-space:nowrap; }
+  .review-total { display:flex; align-items:center; gap:16px; margin:1.35rem 0 .85rem; }
+  .review-total strong { white-space:nowrap; font-size:clamp(2rem,3.3vw,3.2rem); line-height:1; letter-spacing:-.06em; font-weight:580; }
+  .review-total small { font-size:.56em; color:var(--muted); }
+  .review-total span { max-width:19ch; color:var(--muted); line-height:1.35; font-size:.88rem; }
+  .distribution { display:flex; gap:3px; height:9px; overflow:hidden; border-radius:2px; background:var(--field); }
+  .present { background:#288272; } .partial { background:#c08a34; } .not_found { background:#b44c3f; } .unassessed { background:#acb6c3; }
+  .outcomes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px 20px; padding:0; margin:.9rem 0 1.3rem; list-style:none; }
+  .outcomes a { display:flex; text-decoration:none; color:var(--ink); min-height:32px; border-bottom:1px solid var(--line); gap:8px; align-items:center; font-size:.86rem; }
+  .outcomes a:hover { color:var(--accent); border-color:var(--accent); }
+  .outcomes li i { width:8px; height:8px; border-radius:2px; }
+  .outcomes b { margin-left:auto; font-variant-numeric:tabular-nums; }
+  .actions a { font-size:.87rem; }
+  .reading-note { margin:14px 0; padding:10px 14px; border-left:3px solid #b88943; background:#fbf4e7; color:#67471e; font-size:.89rem; }
+  .latest-reading { max-height:12rem; overflow:auto; }
+  @media(max-width:1120px) { .outcome-spread { grid-template-columns:minmax(0,.85fr) minmax(0,1.2fr); } }
+  @media(max-width:740px) { .outcome-spread { grid-template-columns:minmax(0,1fr); } }
 </style>

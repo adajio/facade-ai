@@ -6,7 +6,7 @@
   import PreliminaryStatusBadge from '../lib/PreliminaryStatusBadge.svelte';
   import PreliminaryRequirementAnalysis from '../lib/PreliminaryRequirementAnalysis.svelte';
   import PreliminaryRowChange from '../lib/PreliminaryRowChange.svelte';
-  import { preliminaryNextAction, type PreliminaryStatus, type PreliminaryReview } from '../lib/preliminary-review';
+  import { preliminaryNextAction, preliminarySourcePlace, preliminarySourceUrl, type PreliminaryStatus, type PreliminaryReview } from '../lib/preliminary-review';
   import { evidenceCounts, hasRemainder, localFinding, matchesSelection, requirementChecked, requirementTitle, triageCounts, type Triage } from '../lib/triage';
   import { conflictMessage, conflictVersion } from '../lib/conflict';
   import { date, label } from '../lib/format';
@@ -23,8 +23,8 @@
   import PackageInquiries from '../lib/PackageInquiries.svelte';
   import FacadeSupplementReview from '../lib/FacadeSupplementReview.svelte';
 
-  let { api, context, open, renew, refreshProject, overview = false, overviewVersion, triage, chooseTriage, mode = 'matrix' }: {
-    api: Api; context: WorkspaceProps; open: OpenEvidence; renew: () => void; refreshProject?: () => Promise<void>; overview?: boolean; overviewVersion?: number;
+  let { api, context, open, renew, refreshProject, followSavedAssessment, overview = false, overviewVersion, triage, chooseTriage, mode = 'matrix' }: {
+    api: Api; context: WorkspaceProps; open: OpenEvidence; renew: () => void; refreshProject?: () => Promise<void>; followSavedAssessment?: (submittedUrl: string) => void; overview?: boolean; overviewVersion?: number;
     triage?: Triage; chooseTriage?: (value: Triage) => void;
     mode?: 'matrix' | 'facts' | 'questions';
   } = $props();
@@ -46,7 +46,7 @@
   let counts = $derived(triageCounts(view?.questions ?? summary?.contexts.flatMap((item) => item.questions) ?? []));
   let evidence = $derived(view?.questions.some((item) => item.semanticRemainder) ? evidenceCounts(view.questions) : undefined);
   let current = $derived((context.filter || (mode === 'questions' ? 'review' : triage || 'all')) as Triage);
-  let questions = $derived(view?.questions.filter((item) => matchesSelection(item, current)) ?? []);
+  const assessmentQuestions = $derived(view?.questions.filter(item => matchesSelection(item, current)) ?? []);
   let active = $derived(view?.questions.find((item) => item.id === context.objectId));
   let inquiryRequirement = $derived(view?.questions.find((item) => item.id === context.params.get('requirement')));
   let heading = $state<HTMLHeadingElement>();
@@ -90,7 +90,11 @@
   let requestFocus = $derived(context.objectId || contextId);
   const initialPanel = $derived(context.params.get('panel') || '');
   let conclusionOpen = $state(false);
-  $effect(() => { void contextId; conclusionOpen = initialPanel === 'conclusion'; });
+  let conclusionContext: string | undefined;
+  $effect(() => {
+    if (contextId !== conclusionContext || initialPanel === 'conclusion') conclusionOpen = initialPanel === 'conclusion';
+    conclusionContext = contextId;
+  });
   let countVersion = $state('');
   let expiredCount = $state(false);
   let historicalVersion = $derived(context.params.get('revision') || countVersion);
@@ -201,8 +205,10 @@
   const showTerra = $derived(!historicalVersion && preliminaryProject === context.project.id && !!preliminary && preliminary.catalogVersionId === summary?.catalogVersionId);
 
   const statuses: PreliminaryStatus[] = ['present', 'partial', 'not_found', 'unassessed'];
-  let reviewCounts = $derived(statuses.map(status => ({status, count: view?.questions.filter(
-    question => preliminaryFor(question)?.status === status).length ?? 0})));
+  const resultFilter = $derived(showTerra && statuses.find(status => status === context.params.get('result')));
+  const questions = $derived(resultFilter ? assessmentQuestions.filter(item => preliminaryFor(item)?.status === resultFilter) : assessmentQuestions);
+  let reviewCounts = $derived(statuses.map(status => ({status, count: assessmentQuestions.filter(
+    question => preliminaryFor(question)?.status === status).length})));
 
   function preliminaryFor(question: AssessmentQuestion) {
     if (!showTerra || !preliminary) return undefined;
@@ -245,9 +251,9 @@
     });
   });
 
-  function url(ctx?: FacadeContext, question?: AssessmentQuestion, filter?: string) {
+  function url(ctx?: FacadeContext, question?: AssessmentQuestion, filter?: string, preserveResult = false) {
     return scopedUrl(context.project.id, mode === 'questions' ? 'questions' : 'completeness', {
-      context: ctx?.assessmentContextId, filter, revision: historicalVersion || (ctx ? overviewVersion : undefined),
+      context: ctx?.assessmentContextId, filter, result: preserveResult ? context.params.get('result') : undefined, revision: historicalVersion || (ctx ? overviewVersion : undefined),
       seen: historicalVersion || overviewVersion ? undefined : context.params.get('seen'), slice: context.params.get('slice'),
     }, question?.id);
   }
@@ -275,7 +281,7 @@
   function componentLink(citation: AssessmentQuestion['machine']['citations'][number], index: number) {
     const component = citation.components?.[index];
     return scopedUrl(context.project.id, 'completeness', {
-      context: contextId, filter: context.filter, revision: historicalVersion, slice: context.params.get('slice'),
+      context: contextId, filter: context.filter, result:context.params.get('result'), revision: historicalVersion, slice: context.params.get('slice'),
       evidence: citation.observationId ? citation.evidenceId : component?.evidenceId,
       observation: citation.observationId, component: citation.observationId ? index : undefined,
     }, active?.id);
@@ -316,6 +322,7 @@
     event.preventDefault();
     if (!view || busy || staleView || historicalVersion) return;
     resultTarget = kind;
+    const submittedUrl = window.location.href;
     const selectedView = view;
     const selectedQuestion = active;
     const submittedDraft = draftTarget;
@@ -352,6 +359,7 @@
         conclusionReason = '';
         startWork = '';
       }
+      followSavedAssessment?.(submittedUrl);
       result = 'Решение сохранено.';
     } catch (error) {
       if (kind === 'question' && submittedDraft !== draftTarget && !(error instanceof ApiError && [401,403].includes(error.status))) return;
@@ -413,13 +421,60 @@
           {open} {renew} />
       {/key}
     {/if}
+    <details class="card" bind:open={conclusionOpen}>
+      <summary>Заключение · {view.kind === 'common' ? 'Весь комплект' : view.name} · {view.conclusion ? label(view.conclusion.startWork) : view.previousConclusion ? 'Требуется пересмотр' : 'Ещё не записано'}</summary>
+      <div class="card-header">
+        {#if context.filter}<a href={url(view)}>Все состояния</a>{/if}
+      </div>
+      <dl class="details">
+        <dt>Машинная оценка</dt><dd>{label(view.outcome)}</dd>
+        <dt>Начало работ</dt><dd>{label(view.conclusion?.startWork, 'Ожидает решения')}</dd>
+        {#if view.conclusion}
+          <dt>Основание решения инженера</dt><dd>{view.conclusion.reason} · {date(view.conclusion.createdAt)}</dd>
+          <ConclusionBasis {api} projectId={context.project.id} saved={view.conclusion} {open} />
+          {#if view.conclusion.authorId}<dt>Автор</dt><dd>{view.conclusion.authorId}</dd>{/if}
+          {#if view.conclusion.basedOnVersion}<dt>Версия оценки для заключения</dt><dd>{view.conclusion.basedOnVersion}</dd>{/if}
+        {/if}
+      </dl>
+      {#if !view.conclusion && view.previousConclusion}
+        {@const previous = view.previousConclusion}
+        <p>{previous.reason}</p>
+        <a href={scopedUrl(context.project.id, 'completeness', { context: view.assessmentContextId, revision: previous.assessmentVersion, panel: 'conclusion' })}>
+          Предыдущее заключение · {label(previous.startWork)} · версия оценки {previous.basedOnVersion}
+        </a>
+      {/if}
+      {#if context.canEdit && !historicalVersion && summary && (summary.acceptedVersions ?? summary.activeWindows) > 0 && mode === 'matrix'}
+        <form onsubmit={(event) => save(event, 'conclusion')}>
+          <div class="form-row">
+            <label>Можно ли начать работы
+              <select required bind:value={startWork} onchange={() => conclusionVersion ??= view?.version}>
+                <option value="">Выберите решение</option>
+                <option value="can_start">Можно начать</option>
+                <option value="cannot_start">Начинать нельзя</option>
+                <option value="can_start_with_limitations">Можно начать с ограничениями</option>
+              </select>
+            </label>
+            <label>Основание решения
+              <textarea required bind:value={conclusionReason} oninput={() => conclusionVersion ??= view?.version}></textarea>
+            </label>
+          </div>
+          {#key view.assessmentContextId}
+            <ConclusionBasis {api} projectId={context.project.id} assessmentContextId={view.assessmentContextId} {open}
+              bind:input={basis} citations={view.questions.flatMap((q) => q.machine.citations)} edit={() => conclusionVersion ??= view?.version} />
+          {/key}
+          {#if conclusionVersion !== undefined && conclusionVersion !== view.version}<p>Исходная версия {conclusionVersion}. Текущая версия {view.version}.</p><button type="button" onclick={() => { conclusionVersion = view?.version; commandError = ''; commandConflict = false; }}>Сверил изменения</button>{/if}
+          <button class="primary" disabled={busy || staleView || !basis || conclusionVersion !== undefined && conclusionVersion !== view.version}>Сохранить заключение</button>
+        </form>
+      {/if}
+      {#if resultTarget === 'conclusion'}{@render commandFeedback()}{/if}
+    </details>
     {#snippet selectedRequirement()}
       {#if active}
       {@const reportRow = preliminaryFor(active)}
       <section class="requirement-detail" id={'review-' + active.id} aria-labelledby={'review-title-' + active.id}>
         <header class="review-header">
         <h2 id={'review-title-' + active.id} bind:this={heading} tabindex="-1">{requirementTitle(active.requirement)}</h2>
-        <a class="close-requirement" data-inline-requirement={active.id} href={url(view, undefined, context.filter)}>Свернуть требование</a>
+        <a class="close-requirement" data-inline-requirement={active.id} href={url(view, undefined, context.filter, true)}>Свернуть требование</a>
         </header>
         <div class="requirement-review-grid">
         <div class="requirement-evidence">
@@ -588,29 +643,43 @@
       <div class="matrix-intro"><div class="card-header"><h2>{mode === 'questions' ? 'Требования для внутренней сверки' : 'Требования'} · {view.kind === 'common' ? 'Весь комплект' : view.name}</h2></div>
       {#if summary.contexts.length > 1}<a href="#assessment-contexts">Выбрать другую область проверки</a>{/if}
       {#if showTerra}
-        <div class="status-counts" aria-label="Результаты по требованиям">{#each reviewCounts as item (item.status)}<PreliminaryStatusBadge status={item.status} count={item.count} />{/each}</div>
-      {/if}
-      {#if questions.length && context.canEdit && !historicalVersion}
-        <p>В строке «Сверить и решить» открываются источники и форма решения по этому требованию.</p>
+        <nav class="status-counts" aria-label="Результаты по требованиям">
+          <a href={scopedUrl(context.project.id, mode === 'questions' ? 'questions' : 'completeness', {context:contextId,filter:context.filter,slice:context.params.get('slice'),seen:context.params.get('seen')})} aria-current={!resultFilter ? 'true' : undefined}>Все <b>{assessmentQuestions.length}</b></a>
+          {#each reviewCounts as item (item.status)}
+            <a href={scopedUrl(context.project.id, mode === 'questions' ? 'questions' : 'completeness', {context:contextId, filter:context.filter, result:item.status, slice:context.params.get('slice'),seen:context.params.get('seen')})} aria-current={resultFilter === item.status ? 'true' : undefined}>
+              <PreliminaryStatusBadge status={item.status} count={item.count}/>
+            </a>
+          {/each}
+        </nav>
       {/if}
       {@render filterPanel()}</div>
       {#if active && !questions.some(q => q.id === active?.id)}{@render selectedRequirement()}{/if}
       {#if questions.length}
         <div class="table-wrap matrix-wrap"><table>
-          <thead><tr><th>Требование</th>{#if showTerra}<th>Что нашла система</th>{:else}<th>Формальный машинный вывод</th><th>Независимая проверка содержания</th>{/if}<th>Решение инженера</th></tr></thead>
+          <thead><tr><th>Требование</th>{#if showTerra}<th>Что нашла система</th>{:else}<th>Оценка системы</th><th>Проверка источников</th>{/if}<th>Решение инженера</th></tr></thead>
           <tbody>
             {#each questions as question (question.id)}
               {@const reportRow = preliminaryFor(question)}
               <tr id={'matrix-row-' + question.id} class:selected-row={active?.id === question.id}>
-                <td><a id={'requirement-' + question.id} data-triage-row data-inline-requirement={question.id} aria-expanded={active?.id === question.id} aria-controls={active?.id === question.id ? 'review-' + question.id : undefined} onclick={() => { inlineNavigation = true; }} href={url(view, active?.id === question.id ? undefined : question, context.filter)} aria-current={active?.id === question.id ? 'true' : undefined}>{requirementTitle(question.requirement)}</a></td>
+                <td><a id={'requirement-' + question.id} data-triage-row data-inline-requirement={question.id} aria-expanded={active?.id === question.id} aria-controls={active?.id === question.id ? 'review-' + question.id : undefined} onclick={() => { inlineNavigation = true; }} href={url(view, active?.id === question.id ? undefined : question, context.filter, true)} aria-current={active?.id === question.id ? 'true' : undefined}>{requirementTitle(question.requirement)}</a></td>
                 {#if showTerra}
                 <td>{#if reportRow}
                   <PreliminaryStatusBadge status={reportRow.status} />
                   <span class="finding-preview">{reportRow.finding}</span>
-                  <p class="next-action"><strong>Дальше</strong> · {preliminaryNextAction(reportRow)}</p>
+                  {#if reportRow.analysis}
+                    {@const next = preliminaryNextAction(reportRow)}
+                    {#if next}
+                      <p class="next-action"><strong>Дальше</strong> · {next}</p>
+                    {/if}
+                  {/if}
+                  {#if reportRow.sources[0] && active?.id !== question.id}
+                    {@const source = reportRow.sources[0]}
+                    <a class="source-link" target="_blank" rel="noopener" href={preliminarySourceUrl(source)}>{source.label} · {preliminarySourcePlace(source).label}</a>
+                  {/if}
+
                   {#if reportRow.retained}<small class="meta">В карточке есть основания из предыдущего разбора</small>{/if}
                   <PreliminaryRowChange row={reportRow} changes={preliminary?.changes} compact />
-                {:else}Нет текущего разбора по позиции. Адресный вопрос пока не сформирован.{/if}</td>
+                {:else}Ещё не оценено{/if}</td>
                 {:else}
                 <td>{machineResult(question)}</td>
                 <td>{question.semanticRemainder
@@ -620,10 +689,11 @@
                   : 'Нет данных независимой проверки в этой ревизии'}</td>
                 {/if}
                 <td>
+                  {#if question.decision?.startWorkCritical && question.decision.action !== 'revoke'}<small class="critical">Для начала работ</small>{/if}
                   {#if question.decision && question.decision.action !== 'revoke'}
                     <div>{label(question.decision.action === 'request_clarification' ? 'clarification' : question.decision.outcome)}</div>
                   {/if}
-                  <a class="decision-link" data-inline-requirement={question.id} aria-expanded={active?.id === question.id} onclick={() => { inlineNavigation = true; }} href={url(view, active?.id === question.id ? undefined : question, context.filter)} aria-label={(active?.id === question.id ? 'Свернуть требование' : context.canEdit && !historicalVersion ? 'Сверить и решить' : 'Посмотреть основания') + ' · ' + requirementTitle(question.requirement)}>
+                  <a class="decision-link" data-inline-requirement={question.id} aria-expanded={active?.id === question.id} onclick={() => { inlineNavigation = true; }} href={url(view, active?.id === question.id ? undefined : question, context.filter, true)} aria-label={(active?.id === question.id ? 'Свернуть требование' : context.canEdit && !historicalVersion ? 'Сверить и решить' : 'Посмотреть основания') + ' · ' + requirementTitle(question.requirement)}>
                     {active?.id === question.id ? 'Свернуть' : context.canEdit && !historicalVersion ? 'Сверить и решить' : 'Посмотреть основания'}
                   </a>
                 </td>
@@ -635,7 +705,7 @@
           </tbody>
         </table></div>
       {:else}
-        <p class="empty">{mode === 'questions' ? 'Требований для внутренней сверки сейчас нет.' : context.filter ? 'В этом состоянии нет требований.' : 'Для этой области пока нет применимых требований.'}</p>
+        <p class="empty">{mode === 'questions' ? 'Требований для внутренней сверки сейчас нет.' : context.filter || resultFilter ? 'В этом состоянии нет требований.' : 'Для этой области пока нет применимых требований.'}</p>
       {/if}
     </section>
 
@@ -658,52 +728,6 @@
         {/key}
       </section>
     {/if}
-    <details class="card" bind:open={conclusionOpen}>
-      <summary>Заключение · {view.kind === 'common' ? 'Весь комплект' : view.name} · {view.conclusion ? label(view.conclusion.startWork) : view.previousConclusion ? 'Требуется пересмотр' : 'Ещё не записано'}</summary>
-      <div class="card-header">
-        {#if context.filter}<a href={url(view)}>Все состояния</a>{/if}
-      </div>
-      <dl class="details">
-        <dt>Машинная оценка</dt><dd>{label(view.outcome)}</dd>
-        <dt>Начало работ</dt><dd>{label(view.conclusion?.startWork, 'Ожидает решения')}</dd>
-        {#if view.conclusion}
-          <dt>Основание решения инженера</dt><dd>{view.conclusion.reason} · {date(view.conclusion.createdAt)}</dd>
-          <ConclusionBasis {api} projectId={context.project.id} saved={view.conclusion} {open} />
-          {#if view.conclusion.authorId}<dt>Автор</dt><dd>{view.conclusion.authorId}</dd>{/if}
-          {#if view.conclusion.basedOnVersion}<dt>Версия оценки для заключения</dt><dd>{view.conclusion.basedOnVersion}</dd>{/if}
-        {/if}
-      </dl>
-      {#if !view.conclusion && view.previousConclusion}
-        {@const previous = view.previousConclusion}
-        <p>{previous.reason}</p>
-        <a href={scopedUrl(context.project.id, 'completeness', { context: view.assessmentContextId, revision: previous.assessmentVersion, panel: 'conclusion' })}>
-          Предыдущее заключение · {label(previous.startWork)} · версия оценки {previous.basedOnVersion}
-        </a>
-      {/if}
-      {#if context.canEdit && !historicalVersion && (summary.acceptedVersions ?? summary.activeWindows) > 0 && mode === 'matrix'}
-        <form onsubmit={(event) => save(event, 'conclusion')}>
-          <div class="form-row">
-            <label>Можно ли начать работы
-              <select required bind:value={startWork} onchange={() => conclusionVersion ??= view?.version}>
-                <option value="">Выберите решение</option>
-                <option value="can_start">Можно начать</option>
-                <option value="cannot_start">Начинать нельзя</option>
-                <option value="can_start_with_limitations">Можно начать с ограничениями</option>
-              </select>
-            </label>
-            <label>Основание решения
-              <textarea required bind:value={conclusionReason} oninput={() => conclusionVersion ??= view?.version}></textarea>
-            </label>
-          </div>
-          {#key view.assessmentContextId}
-            <ConclusionBasis {api} projectId={context.project.id} assessmentContextId={view.assessmentContextId} {open}
-              bind:input={basis} citations={view.questions.flatMap((q) => q.machine.citations)} edit={() => conclusionVersion ??= view?.version} />
-          {/key}
-          {#if conclusionVersion !== undefined && conclusionVersion !== view.version}<p>Исходная версия {conclusionVersion}. Текущая версия {view.version}.</p><button type="button" onclick={() => { conclusionVersion = view?.version; commandError = ''; commandConflict = false; }}>Сверил изменения</button>{/if}
-          <button class="primary" disabled={busy || staleView || !basis || conclusionVersion !== undefined && conclusionVersion !== view.version}>Сохранить заключение</button>
-        </form>
-      {/if}
-    </details>
 
   {:else if !overview && contextId}
     <Notice message="Эта область недоступна в выбранной версии. Выберите доступную область проверки." />
@@ -879,7 +903,7 @@
     </section>
   {/if}
 
-  {#if !active || resultTarget === 'conclusion'}
+  {#if !active && resultTarget !== 'conclusion'}
           {@render commandFeedback()}
   {/if}
 {/if}
@@ -888,7 +912,12 @@
   .status-counts { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .5rem; }
   .decision-link { display: inline-block; padding-block: .3rem; white-space: nowrap; }
   .verification-details { margin-block-start: 1rem; border-block-start: 1px solid var(--line); padding-block-start: .75rem; }
-  .next-action { font-size: .9rem; margin: .35rem 0; overflow-wrap: anywhere; }
+  .critical { display:block; color:var(--warn-text); font-weight:650; }
+  .status-counts a { display:inline-flex; align-items:center; padding:5px 8px; border-radius:5px; color:var(--ink); border:1px solid transparent; text-decoration:none; gap:6px; font-size:.9rem; }
+  .status-counts a:hover { border-color:var(--line); }
+  .status-counts a[aria-current] { background:var(--tint); border-color:var(--accent); }
+  .matrix-wrap td:first-child > a { color:var(--ink); font-weight:600; text-decoration:none; }
+  .matrix-wrap td:first-child > a:hover { text-decoration:underline; }
   .finding-preview { display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--muted); font-size: .9rem; }
   .criterion-rule { border-inline-start: 2px solid var(--line); padding-inline-start: .6rem; }
   @media (max-width: 700px) {
@@ -902,7 +931,10 @@
   .matrix-intro { padding: 1rem; }
   .matrix-intro .card-header { padding: 0; }
   .matrix-intro p { margin: .5rem 0; }
-  .matrix-intro details { margin: .6rem 0 0; }
+  .matrix-intro details { margin:.55rem 0 0; padding:.45rem 0 0; border:0; border-top:1px solid var(--line); border-radius:0; }
+  .matrix-intro summary { font-size:.86rem; color:var(--muted); }
+  .next-action { margin:.3rem 0; font-size:.88rem; }
+  .source-link { display:inline-block; max-width:100%; overflow-wrap:anywhere; font-size:.82rem; margin-top:.3rem; }
   .selected-row, .selected-row:hover { background: #edf5f4; }
   .detail-row > td { padding: 0; }
   .requirement-detail { background: var(--paper); border-inline-start: 3px solid var(--accent); padding: clamp(.75rem, 2vw, 1.5rem); white-space: normal; overflow-wrap: anywhere; }

@@ -180,7 +180,7 @@ test('Комплектность показывает цвета и путь и�
   })).toBe(true);
   const rows = table.locator('tbody tr');
   await expect(rows).toHaveCount(16);
-  await expect(rows.first()).toContainText('Нет данных для сравнения');
+  await expect(rows.first()).not.toContainText('Нет данных для сравнения');
   const colors = [];
   for (let i = 0; i < 4; i++) {
     const badge = rows.nth(i).locator('.status-badge');
@@ -236,7 +236,7 @@ test('Подробное чтение обновляет изменения тр
   const matrix = page.getByRole('region', { name: 'Комплектность по требованиям' });
   const rows = matrix.locator('tbody tr');
   await expect(rows).toHaveCount(16);
-  await expect(rows.first()).toContainText('Первоначальный разбор');
+  await expect(rows.first()).not.toContainText('Первоначальный разбор');
   await matrix.getByRole('link', { name: 'Сверить и решить · Требование 1', exact: true }).click();
   const input = matrix.getByLabel('Основание решения');
   await input.fill('Несохранённая инженерная запись');
@@ -244,7 +244,7 @@ test('Подробное чтение обновляет изменения тр
   const source = rows.first().locator('xpath=following-sibling::tr[1]');
   publishDetailed();
   await expect(rows.first()).toContainText('Статус изменился с «Частично» на «Представлено»');
-  await expect(rows.nth(2)).toContainText('С первоначального разбора без изменений');
+  await expect(rows.nth(2)).not.toContainText('С первоначального разбора без изменений');
   await expect(input).toHaveValue('Несохранённая инженерная запись');
   await expect(input).toBeFocused();
   expect(await input.evaluate((element: HTMLTextAreaElement) => element.selectionStart)).toBe(0);
@@ -257,6 +257,7 @@ test('Подробное чтение обновляет изменения тр
     `/api/documents/${documentId}/versions/${versionId}/content#page=7`);
   expect(reviewRequests()).toBeLessThan(8);
   await matrix.getByRole('link', { name: 'Свернуть требование', exact: true }).click();
+  await page.getByText('История разборов поступления', {exact:true}).click();
   await expect(page.getByText(/частично прочитано 1/)).toBeVisible();
   await page.goto(`/projects/${projectId}/letters`);
   const letter = page.getByRole('region', { name: 'Черновик письма по результатам проверки' });
@@ -297,6 +298,7 @@ test('Историческая версия остаётся только для
 test('Цепочка файла сохраняет фокус и прокрутку на обновлении и открывает сведения выбранной редакции', async ({ page }) => {
   const { changeChain, publishDetailed } = await fixture(page, false, true);
   await page.goto(base);
+  await page.getByText('История разборов поступления', {exact:true}).click();
   const chain = page.getByRole('region', { name: 'Как обработаны файлы' });
   await expect(chain).toContainText('Идёт запрос. Ответ ещё не получен');
   await expect(chain).toContainText('Индексных строк 2 из 5');
@@ -327,7 +329,7 @@ test('Свойства различают получение ответа, по�
   await fixture(page,true,false,true);
   await page.goto(base);
   const matrix = page.getByRole('region',{name:'Комплектность по требованиям'});
-  await expect(matrix.getByText('Дальше', { exact: true })).toHaveCount(16);
+  await expect(matrix.getByText('Уточните блеск покрытия.', {exact:false}).first()).toBeVisible();
   await matrix.getByRole('link',{name:'Сверить и решить · Требование 1',exact:true}).click();
   const requirement = matrix.getByRole('region',{name:'Требование 1',exact:true});
   const firstRow = matrix.getByRole('row').filter({ has: page.getByRole('link', { name: 'Требование 1', exact: true }) });
@@ -429,18 +431,20 @@ test('Обзор объясняет остановку чтения и ведё�
   } }));
   await page.goto(`/projects/${projectId}/overview`);
   const card = page.getByRole('region', { name: 'Комплектность поступления' });
-  await expect(card.getByText(stopped.no_useful_change, { exact: true })).toBeVisible();
-  await expect(card).toContainText('Запросов к системе чтения · 8 из 8');
-  await expect(card).toContainText('Участков подряд без таких изменений · 3');
+  await expect(page.getByText(stopped.no_useful_change, { exact: true })).toBeVisible();
+  await expect(page.getByText('Запросов к системе чтения · 8 из 8.')).toBeHidden();
+  await page.getByText('Подробное чтение документов', {exact:true}).click();
+  await expect(page.getByText('Запросов к системе чтения · 8 из 8.')).toBeVisible();
+  await expect(page.getByText('Участков подряд без таких изменений · 3.')).toBeVisible();
   const matrix = card.getByRole('link', { name: 'Открыть требования и источники' });
   await expect(matrix).toHaveAttribute('href', base + '?context=' + contextId);
-  const draft = card.getByRole('link', { name: 'Посмотреть, почему в письме пока нет вопросов' });
+  const draft = card.getByRole('link', { name: 'Проверить состав письма' });
   await expect(draft).toHaveAttribute('href', `/projects/${projectId}/letters`);
   await draft.focus();
   for (const mode of ['receipt_call_limit', 'no_addressed_goal', 'operator_stopped'] as const) {
     readingMode = mode;
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await expect(card.getByText(stopped[mode], { exact: true })).toBeVisible();
+    await expect(page.getByText(stopped[mode], { exact: true })).toBeVisible();
     await expect(draft).toBeFocused();
     await expect(page.getByText('Есть адресные участки, ожидающие чтения.')).toHaveCount(0);
     await expect(page.getByText(/Начато адресное чтение./)).toHaveCount(0);
@@ -450,6 +454,25 @@ test('Обзор объясняет остановку чтения и ведё�
   await page.goBack();
   await draft.click();
   await expect(page.getByRole('region', { name: 'Черновик письма по результатам проверки' })).toBeVisible();
+});
+
+test('Ссылка на результат сохраняет конкретный разбор и обрабатывает утрату доступа', async ({page}) => {
+  const { publishDetailed } = await fixture(page, false, true);
+  publishDetailed();
+  await page.goto(base + '?packageReview=review&result=partial');
+  await expect(page.getByRole('heading', {name: 'Частично · 5'})).toBeVisible();
+  await expect(page.locator('.report-rows')).toContainText('Исторический разбор');
+  await expect(page.locator('.report-row summary').first()).toHaveText('Требование 1');
+  await page.goto(base + '?packageReview=unknown&result=partial');
+  await expect(page.getByRole('status').filter({hasText: 'Этот разбор недоступен.'})).toBeVisible();
+  await expect(page.locator('.report-row')).toHaveCount(0);
+  await page.route('**/preliminary-package-reviews', route => route.fulfill({status:403, json:{code:'forbidden'}}));
+  await page.goto(base + '?packageReview=review&result=partial');
+  await expect(page.getByRole('button', {name:'Повторить загрузку разбора'})).toBeVisible();
+  await expect(page.locator('.report-row')).toHaveCount(0);
+  await page.unroute('**/preliminary-package-reviews');
+  await page.getByRole('button', {name:'Повторить загрузку разбора'}).click();
+  await expect(page.getByRole('heading', {name: 'Частично · 5'})).toBeVisible();
 });
 
 test('Черновик показывает причину остановки чтения именно для выбранного разбора', async ({ page }) => {
@@ -478,7 +501,7 @@ test('Черновик показывает причину остановки ч
 
   await page.goto(lettersUrl);
   await expect(stop).toContainText(reasons.no_useful_change);
-  await expect(stop).toContainText('Откройте комплектность, чтобы сверить выводы и открытые пункты по источникам.');
+  await expect(letter.getByRole('link', {name:'Сверить требования и источники'})).toBeVisible();
   await expect(letter.getByRole('link', { name: 'Сверить требования и источники' })).toHaveAttribute('href', base);
   await expect(draft).toHaveValue(draftText);
   await letter.getByText('Основания вопросов письма', { exact: true }).click();

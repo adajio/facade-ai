@@ -75,10 +75,13 @@
 </script>
 
 <section class="card" aria-labelledby={compact ? 'preparation-overview-title' : 'preparation-receipt-title'}>
-  <h2 id={compact ? 'preparation-overview-title' : 'preparation-receipt-title'}>Подготовка документов к анализу</h2>
+  <h2 id={compact ? 'preparation-overview-title' : 'preparation-receipt-title'}>{compact ? 'Документы поступления' : 'Подготовка документов к анализу'}</h2>
   {#if error}<p role="alert">Не удалось обновить состояние подготовки: {error}.{preparation ? ' Показаны последние полученные сведения.' : ''}</p>{/if}
   {#if preparation}
     {@const counts = preparation.counts}
+    {#if compact}
+      <p class="file-summary">Доступно для проверки <strong>{count(counts.available)} из {count(counts.total)}</strong>{#if counts.waiting} · Ожидают подготовки {count(counts.waiting)}{/if}</p>
+    {:else}
     {#if preparation.state === 'waiting'}
       <p role="status">Проверяются приём файлов, раскрытие архивов и подготовка исходников. Анализ доступных документов ожидает завершения подготовки.</p>
     {:else if counts.available === 0}
@@ -88,6 +91,7 @@
     {/if}
     <p>Документов: {count(counts.total)} · доступно для анализа: {count(counts.available)} · не удалось подготовить: {count(counts.unavailable)} · в очереди подготовки: {count(counts.waiting)}.</p>
     <p class="meta">Архивов: {count(counts.archives)} · служебных частей: {count(counts.technical)} · ограничений при приёме и раскрытии: {count(counts.restrictions)}.</p>
+    {/if}
     {#if !preparation.manifestId}<p class="meta">Снимок подготовки этого поступления ещё не закреплён. Показано текущее состояние; ранее сохранённый разбор доступен отдельно.</p>{/if}
     {#if failures.length}
       <h3>Непрочитанные документы и ограничения приёма</h3>
@@ -115,6 +119,7 @@
         </li>{/each}</ul>
       </details>
     {/if}
+    {#if !compact}
     {#if ownerFiles.length}
       <details><summary>Служебные файлы Word · {count(ownerFiles.length)}</summary>
         <ul>{#each ownerFiles as item (item.occurrenceId)}<li>{item.label}</li>{/each}</ul>
@@ -159,5 +164,13 @@
         </li>{/each}</ul>
       </details>
     {/if}
+    {/if}
+    {#if compact}<a href={scopedUrl(projectId, 'receipts', {}, receiptId)}>Открыть опись поступления →</a>{/if}
   {:else if !error}<p role="status">Загружаем состояние подготовки…</p>{/if}
 </section>
+
+<style>
+  .file-summary { color:var(--muted); font-size:.94rem; }
+  h3 { font-size:1rem; }
+  ul { padding-inline-start:1.15rem; } li { padding:.25rem 0; overflow-wrap:anywhere; } li p { color:var(--muted); margin:.25rem 0; }
+</style>

@@ -7,6 +7,7 @@
   import { projectUrl } from '../lib/routes';
   import { scopedUrl } from '../lib/workspace';
   import { date, label } from '../lib/format';
+  import UiIcon from '../lib/UiIcon.svelte';
   import Notice from '../lib/Notice.svelte';
 
   let { api, session, refresh }: { api: Api; session: Session; refresh: () => Promise<void> } = $props();
@@ -104,7 +105,7 @@
 
 <main id="main" class="standalone projects">
   <div class="heading">
-    <div><h1>Проекты</h1><p>Поступления и комплектность проектных данных</p></div>
+    <h1>Проекты</h1>
     {#if canCreate}<button type="button" class="primary" onclick={show}>Создать проект</button>{/if}
   </div>
 
@@ -125,36 +126,36 @@
   {/if}
 
   {#if !creating}<Notice kind="error" message={error} />{/if}
-  <section class="card table-card" aria-labelledby="list-title">
-    <div class="card-header">
-      <h2 id="list-title">Доступные проекты</h2>
-      <label class="inline-label">Поиск<input type="search" maxlength="200" value={filter} oninput={(e) => updateFilter(e.currentTarget.value)} placeholder="Название проекта" /></label>
+  <section class="register" aria-label="Доступные проекты">
+    <div class="register-tools">
+      <label class="search">Поиск<input type="search" maxlength="200" value={filter} oninput={(e) => updateFilter(e.currentTarget.value)} placeholder="Название проекта" /></label>
       <button type="button" class="quiet" onclick={() => { refreshSearch++; void refresh(); }}>Обновить</button>
     </div>
     {#if projects.length}
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Проект</th><th>Стадия проекта</th><th>Последнее поступление</th><th>Роль</th><th>Перечень требований</th></tr></thead>
-          <tbody>
-            {#each projects as project (project.id)}
-              <tr>
-                <td><a class="row-link" href={project.scopeId
-                  ? scopedUrl(project.id, 'fragments', { scope: project.scopeId })
-                  : projectUrl(project.id)}>{project.name}<span class="open-project" aria-hidden="true">{project.scopeId ? 'Открыть фрагменты' : 'Открыть проект'} →</span></a></td>
-                <td>{project.scopeId ? 'Опубликованный фрагмент' : project.stage ? projectStageLabel(project.stage) : 'Уточняется'}</td>
-                <td>{#if project.scopeId}—{:else}
-                  {#if project.receiptState === 'awaiting_receipt'}Ожидается первый комплект
-                  {:else if project.receiptState}№{project.receiptNumber} · {project.receiptState === 'inventory_open' ? 'Опись открыта' : 'Опись закрыта'}
-                  {:else}Состояние поступления неизвестно{/if}
-                  {#if project.lastActivityAt}<small class="open-project">Последнее изменение · {date(project.lastActivityAt)}</small>{/if}
-                {/if}</td>
-                <td>{label(project.role)}</td>
-                <td>{project.catalog ? project.catalog.name + ' · ' + project.catalog.revision : project.scopeId ? '—' : 'Нет рабочего каталога'}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+      <ul class="project-list">
+        {#each projects as project (project.id)}
+          <li>
+            <div class="project-title">
+              <div class="project-icon"><UiIcon name="building" size={25}/></div>
+              <div>
+                <a class="row-link" href={project.scopeId ? scopedUrl(project.id, 'fragments', {scope:project.scopeId}) : projectUrl(project.id)}>{project.name}</a>
+                <p>{project.scopeId ? 'Опубликованный фрагмент' : project.stage ? projectStageLabel(project.stage) : 'Стадия уточняется'}</p>
+              </div>
+            </div>
+            <div class="receipt-state">
+              {#if !project.scopeId}
+                {#if project.receiptState === 'awaiting_receipt'}Ожидается первый комплект
+                {:else if project.receiptState}Поступление №{project.receiptNumber} · {project.receiptState === 'inventory_open' ? 'Опись открыта' : 'Опись закрыта'}
+                {:else}Нет сведений о поступлении{/if}
+                {#if project.lastActivityAt}<small>{date(project.lastActivityAt)}</small>{/if}
+              {/if}
+            </div>
+            <details><summary aria-label={'Сведения о проекте ' + project.name}>Сведения</summary>
+              <dl><dt>Роль</dt><dd>{label(project.role)}</dd><dt>Перечень требований</dt><dd>{project.catalog ? project.catalog.name + ' · ' + project.catalog.revision : 'Не указан'}</dd></dl>
+            </details>
+          </li>
+        {/each}
+      </ul>
     {:else}
       <p class="empty">{filter.trim() && !results && !error ? 'Выполняется поиск…' : filter.trim() ? 'По этому названию проекты не найдены.' : 'Список проектов пока пуст.'}</p>
     {/if}
@@ -163,5 +164,20 @@
 </main>
 
 <style>
-  .open-project { display: block; margin-top: .2rem; font-size: .86em; }
+  .projects { max-width:1080px; margin-block:clamp(1.5rem,5vw,5rem); }
+  .register { background:var(--paper); border:1px solid var(--line); border-radius:9px; }
+  .register-tools { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:15px 20px; border-bottom:1px solid var(--line); }
+  .search { display:flex; align-items:center; gap:12px; }
+  .project-list { list-style:none; margin:0; padding:0; }
+  .project-list li { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(0,1fr) minmax(0,.7fr); gap:20px; align-items:start; padding:22px; }
+  .project-list li + li { border-top:1px solid var(--line); }
+  .project-title { display:flex; align-items:start; gap:14px; }
+  .project-title > div { min-width:0; }
+  .project-icon { flex:none; width:43px; height:48px; display:grid; place-items:center; background:var(--tint); color:var(--accent-text); border-radius:4px; }
+  .row-link { color:var(--ink); font-size:1.05rem; overflow-wrap:anywhere; }
+  p,small { display:block; margin:.25rem 0 0; color:var(--muted); font-size:.84rem; }
+  .receipt-state,details { font-size:.9rem; }
+  details summary { color:var(--accent-text); }
+  dl { margin:.5rem 0 0; } dt { color:var(--muted); } dd { margin:0 0 .4rem; }
+  @media(max-width:720px) { .project-list li { grid-template-columns:minmax(0,1fr); gap:9px; } .receipt-state:empty { display:none; } }
 </style>

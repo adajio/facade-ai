@@ -151,7 +151,7 @@ test('Первичное поступление, оригинал PDF, адре�
 
   const projectId = new URL(page.url()).pathname.split('/')[2];
   const projectPath = '/api/projects/' + projectId;
-  const sync = page.getByText('Синхр. OK', { exact: true });
+  const sync = page.getByLabel('Меню пользователя', {exact:true});
   await page.waitForResponse((response) => new URL(response.url()).pathname === projectPath + '/events' && response.ok());
   const receiptId = randomUUID();
   const publication = page.waitForResponse(async (response) => {

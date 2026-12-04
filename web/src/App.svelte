@@ -55,6 +55,13 @@
     route = readRoute(window.location);
   }
 
+  function followSavedAssessment(submittedUrl: string) {
+    const url = new URL(window.location.href);
+    if (url.href !== submittedUrl || !url.searchParams.has('seen')) return;
+    url.searchParams.delete('seen');
+    replace(url.pathname + url.search + url.hash);
+  }
+
   function setDocumentPage(page?: number) {
     const url = new URL(window.location.href);
     const params = new URLSearchParams(route.params);
@@ -360,7 +367,7 @@
           <Projects {api} {session} refresh={verify} />
         {:else if route.page === 'project' && project}
           {#key project.id}
-            <Workspace {api} {project} {route} {masked} {session} {signOut} {navigate} {setDocumentPage} {setDocumentCad} refresh={verify}
+            <Workspace {api} {project} {route} {masked} {session} {signOut} {navigate} {followSavedAssessment} {setDocumentPage} {setDocumentCad} refresh={verify}
               onDenied={() => lockScreen('denied')} />
           {/key}
         {:else if route.page === 'admin' && session.actions?.includes('organization:admin')}

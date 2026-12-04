@@ -79,6 +79,14 @@ test.describe('Рабочее место на штатном API', () => {
       await engineering.goto(projectPath + '/receipts?upload=1&scope=' + scopeId);
       const later = { ...pdf(), name: 'второй-лист.pdf' };
       await engineering.getByLabel('Файлы или архивы', { exact: true }).setInputFiles([pdf(), later]);
+      // Keep the second file offline until the engineer returns to the receipt.
+      // A successful background retry of the first completion can otherwise finish both.
+      let firstManifestUpload: string | undefined;
+      await engineering.route('**/manifest/*/upload', route => {
+        const url = route.request().url();
+        firstManifestUpload ??= url;
+        return firstManifestUpload === url ? route.continue() : route.abort('internetdisconnected');
+      });
       await engineering.route('**/api/uploads/*/complete', async (route) => {
         const real = await route.fetch({ maxRetries: 0, timeout: 45_000 });
         expect(real.ok()).toBe(true);

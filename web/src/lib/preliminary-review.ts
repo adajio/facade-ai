@@ -64,8 +64,7 @@ export function preliminaryNextAction(row: PreliminaryRow) {
       ? unresolved.scope.reason : unresolved.letter.kind === 'omit' ? unresolved.letter.text : unresolved.finding;
     return unresolved.label + ' · ' + action;
   }
-  if (row.status === 'present' && analysis?.properties.length) return 'Открытых уточнений по сохранённому разбору нет.';
-  return 'Адресный вопрос пока не сформирован.';
+  return undefined;
 }
 
 export function preliminaryQuestions(rows: PreliminaryRow[]) {
