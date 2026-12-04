@@ -11,7 +11,7 @@ import { ImportIssue, importLimits, safeRelativePath } from "./policy.js";
 const apiHost = "cloud-api.yandex.net";
 const apiRoot = `https://${apiHost}/v1/disk/public/resources`;
 const shareHosts = new Set(["disk.yandex.ru", "disk.yandex.com", "yadi.sk"]);
-const downloadHosts = new Set(["downloader.disk.yandex.ru", "downloader.disk.yandex.net"]);
+const downloadHosts = new Set(["downloader.disk.yandex.ru", "downloader.disk.yandex.net", "mds.storage.yandex.net"]);
 const redirectCodes = new Set([301, 302, 303, 307, 308]);
 const forbiddenIpv4 = new BlockList();
 for (const [prefix, bits] of [

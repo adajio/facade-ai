@@ -28,7 +28,10 @@ test("Яндекс.Диск: обход дерева, скачивание, от
   assert.throws(() => publicShare("https://user@disk.yandex.ru/d/synthetic"), { code: "unsupported_public_url" });
   const signal = new AbortController().signal;
   const send = async url => {
-    if (url.hostname === "downloader.disk.yandex.ru") return response(200, "abc");
+    if (url.hostname === "downloader.disk.yandex.ru") {
+      return response(302, "", { location: "https://mds.storage.yandex.net/synthetic" });
+    }
+    if (url.hostname === "mds.storage.yandex.net") return response(200, "abc");
     if (url.pathname.endsWith("/download")) {
       assert.equal(url.searchParams.get("path"), "/sub/drawing.pdf");
       return response(200, JSON.stringify({

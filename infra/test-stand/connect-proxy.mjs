@@ -15,7 +15,7 @@ export const allowlists = {
   'openrouter+featherless': [...openrouter, 'api.featherless.ai'],
   'cheaperinference+featherless': [...cheaperinference, 'api.featherless.ai'],
   'openrouter+cheaperinference+featherless': [...openrouter, ...cheaperinference, 'api.featherless.ai'],
-  import: ['cloud-api.yandex.net', 'downloader.disk.yandex.ru', 'downloader.disk.yandex.net'],
+  import: ['cloud-api.yandex.net', 'downloader.disk.yandex.ru', 'downloader.disk.yandex.net', 'mds.storage.yandex.net'],
 };
 const blocked = new BlockList();
 for (const [prefix, bits] of [
