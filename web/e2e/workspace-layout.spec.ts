@@ -352,7 +352,7 @@ test('Источник Помощника открывается рядом с �
   await page.goto('/projects/project-ui/copilot/question?scope=scope-a');
   const draft = page.getByLabel('Вопрос инженера');
   await draft.fill('Следующий вопрос инженера');
-  await expect(page.getByRole('link', { name: /Помощник · остаток/ })).toBeVisible();
+  await expect(page.getByText('Остаток лимита помощника', {exact:false})).toBeVisible();
   await expect(page.getByRole('button', { name: 'Спросить помощника' })).toBeDisabled();
   await expect(page.getByText('Указано 51 мм')).toBeVisible();
   const chip = page.getByRole('link', { name: /Ведомость\.xlsx/ }).first();

@@ -96,7 +96,7 @@ export type Assessment = {
   outcome: string;
   questions: AssessmentQuestion[];
   conclusion?: {
-    id?: string; startWork: string; reason: string; authorId?: string; createdAt?: string; outcome?: string; basedOnVersion?: number;
+    criticalQuestionIds?: string[]; id?: string; startWork: string; reason: string; authorId?: string; createdAt?: string; outcome?: string; basedOnVersion?: number;
     basis?: { kind: 'original'; original: import('./facade-assessment').OriginalBasis } | { kind: 'citation'; citation: Citation } | ({ kind: 'inventory' } & InventoryLimitation);
   };
   change?: { reason?: string; questionIds?: string[] };

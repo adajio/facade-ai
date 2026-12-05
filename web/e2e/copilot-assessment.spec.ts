@@ -72,10 +72,11 @@ test('Тип фасада, непроверенное место и опора �
   });
 
   await page.goto('/projects/' + projectId + '/completeness/' + questionId + '?context=' + context);
-  await page.getByText(/^Что вошло в проверку ·/).click();
+  await page.getByText('Что вошло в проверку', {exact:true}).click();
   await expect(page.getByText('Структура проверена обеими ветвями')).toBeVisible();
   await expect(page.getByText('2 из 4', { exact: true })).toBeVisible();
-  await expect(page.getByText('1 из 4 окон · Есть остаток')).toBeVisible();
+  await page.getByText('Подробности машинной и независимой проверки', {exact:true}).click();
+  await expect(page.getByText(/1 из 4 окон A\/B · Есть остаток/)).toBeVisible();
   await expect(page.getByText('Альтернативы · Требуют сверки')).toBeVisible();
   await expect(page.getByText('Применимость требования требует подтверждения.')).toBeVisible();
   await page.getByRole('button', { name: 'Подтвердить тип фасада' }).click();
@@ -84,7 +85,9 @@ test('Тип фасада, непроверенное место и опора �
   await page.getByRole('button', { name: 'Сохранить тип фасада' }).click();
   await expect(page.getByText('кассетный · Подтверждён')).toBeVisible();
   expect(written).toEqual([{ body: { kind: 'кассетный', observationId, reason: 'Проверен адрес и редакция Р2' }, version: '"7"' }]);
-  await page.getByRole('link', { name: 'Открыть место 3' }).click();
+  const unverifiedSource = page.getByRole('link', { name: 'Открыть место 3' });
+  if (!await unverifiedSource.isVisible()) await page.getByText('Подробности машинной и независимой проверки', {exact:true}).click();
+  await unverifiedSource.click();
   await expect(page.getByText('РД-2.pdf')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Открыть оригинал этой версии' }))
     .toHaveAttribute('href', '/api/documents/' + documentId + '/versions/' + versionId + '/content#page=3');

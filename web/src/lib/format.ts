@@ -135,6 +135,7 @@ const labels: Record<string, string> = {
   confirmed_problems: 'Есть подтверждённые проблемы',
   excluded: 'Исключено решением инженера',
   can_start: 'Можно начать',
+  conversion_failed: 'Не удалось открыть файл',
   cannot_start: 'Начинать нельзя',
   can_start_with_limitations: 'Можно начать с ограничениями',
   received: 'Получено',

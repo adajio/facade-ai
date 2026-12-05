@@ -1,17 +1,29 @@
+@font-face {
+  font-family: 'Golos Text'; font-style: normal; font-weight: 400 900; font-display: swap;
+  src: url('../assets/fonts/golos-text-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Golos Text'; font-style: normal; font-weight: 400 900; font-display: swap;
+  src: url('../assets/fonts/golos-text-cyrillic.woff2') format('woff2');
+  unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
 :root {
-  --ink: #0f172a;
-  --muted: #3e505b;
-  --accent: #0b6058;
-  --accent-text: #0a4d47;
-  --warn: #c25e00;
-  --warn-text: #853d00;
-  --danger: #9b2c2c;
-  --surface: #fff;
-  --bg: #f4f6f7;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
-  --accent-dark: var(--accent-text);
+  --ink: #202b3a;
+  --muted: #414f60;
+  --accent: #2249ac;
+  --accent-text: #1e4199;
+  --accent-dark: #163779;
+  --tint: #eaf0fd;
+  --rail: #172a40;
+  --rail-text: #e2eaf0;
+  --warn: #ae680c;
+  --warn-text: #81500d;
   --warning: var(--warn-text);
+  --danger: #983b31;
+  --surface: #fff;
   --paper: var(--surface);
-  --line: #d6dfe1;
-  --field: #f5f8f8;
+  --bg: #f6f6f3;
+  --line: #d6dcdF;
+  --field: #f1f3f3;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
 }

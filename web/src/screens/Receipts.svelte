@@ -603,7 +603,7 @@
     const resume = resumeItems;
     const mode = leaveOpen ? 'open' : 'once';
     if (!active && analysisScenario === 1 && !capabilities?.analysisScenarios?.includes(1)) {
-      operationError = analysisScenarioLabel(1) + ' сейчас недоступен.';
+      operationError = analysisScenarioLabel(1) + ' сейчас недоступна.';
       return;
     }
     const scenario = draft?.analysisScenario ?? selectedAnalysisScenario ?? capabilities?.defaultAnalysisScenario;
@@ -810,9 +810,8 @@
 </script>
 
 <a href={openInventoryLink} bind:this={navigationLink} hidden>К описи</a>
-<WorkProgress slice={progressSlice} {api} canEdit={context.canEdit} refresh={renew} />
 <div class="actions receipt-actions">
-  {#if context.canEdit}<button type="button" class="primary" disabled={pending} onclick={() => startNew()}>Загрузить комплект</button>{/if}
+  {#if context.canEdit && !form}<button type="button" class="primary" disabled={pending} onclick={() => startNew()}>Загрузить комплект</button>{/if}
   {#if continuation && continuation !== activeReceipt}
     <a class="button" href={url(continuation)}>Открыть сохранённое поступление</a>
   {/if}
@@ -831,40 +830,17 @@
 </div>
 
 {#if context.canEdit && (form || (linkedLetter && linkedSent))}
-  <section class="card" aria-labelledby="upload-title">
+  <section class="card intake-sheet" aria-labelledby="upload-title">
     <div class="card-header">
       <h2 id="upload-title">{existing || resumeItems ? 'Продолжить передачу' : linkedLetter ? 'Досылка к письму' : active ? 'Добавить исходные данные' : 'Новое поступление'}</h2>
       {#if capabilities?.maxReceiptBytes}<span class="meta">До {bytes(capabilities.maxReceiptBytes)} на поступление</span>{/if}
     </div>
-    {#if capabilities?.partSize || capabilities?.uploadTtlSeconds}
-      <p class="meta">{[
-        capabilities?.partSize ? 'Размер части ' + bytes(capabilities.partSize) : '',
-        capabilities?.uploadTtlSeconds ? 'Докачка в течение ' + count(capabilities.uploadTtlSeconds) + ' с' : '',
-      ].filter(Boolean).join(' · ')}</p>
-    {/if}
     {#if formats?.archiveFormats?.length}
       <p class="meta">Архивы · {formats.archiveFormats.map((format) => format.toUpperCase()).join(', ')}
         {#if formats.archiveIsolationConfigured === false} · Раскрытие архивов на этом стенде ограничено{/if}
       </p>
     {/if}
     <form onsubmit={transfer} aria-label="Передача исходных данных">
-      {#if !active && !existing && !resumeItems && capabilities?.analysisScenarios?.includes(1)}
-        <label>Разбор поступления<select value={analysisScenario} onchange={(event) => {
-          selectedAnalysisScenario = event.currentTarget.value === '1' ? 1 : 2;
-          draft = undefined;
-        }} disabled={pending}>
-          <option value={1}>{analysisScenarioLabel(1)}</option>
-          <option value={2}>{analysisScenarioLabel(2)}</option>
-        </select></label>
-        {#if analysisScenario === 1 && capabilities.analysisBases?.length}
-          <label>Досылка к разбору<select bind:value={analysisBaseReviewId} onchange={() => draft = undefined} disabled={pending}>
-            <option value="">Новое поступление без предыдущих материалов</option>
-            {#each capabilities.analysisBases as base (base.id)}
-              <option value={base.id}>Поступление №{base.number} · {date(base.createdAt)}</option>
-            {/each}
-          </select></label>
-        {/if}
-      {/if}
       {#if !existing}
         <label>Способ передачи<select aria-label="Способ передачи" bind:value={channel} onchange={() => { draft = undefined; files = []; }} disabled={pending}>
           <option value="file">Файлы или архивы</option>
@@ -876,9 +852,29 @@
         <label>Публичная ссылка<input type="url" bind:value={linkUrl} oninput={() => draft = undefined} required disabled={pending} /></label>
         <Notice message={importError} />
       {:else if channel === 'folder'}
-        <label>Папка<input type="file" use:folder multiple required onchange={selectFiles} disabled={pending} /></label>
+        <label>Папка<input type="file" class="file-picker" use:folder multiple required onchange={selectFiles} disabled={pending} /></label>
       {:else}
-        <label>{existing ? 'Исходный файл' : 'Файлы или архивы'}<input type="file" multiple={!existing} required onchange={selectFiles} disabled={pending} /></label>
+        <label>{existing ? 'Исходный файл' : 'Файлы или архивы'}<input type="file" class="file-picker" multiple={!existing} required onchange={selectFiles} disabled={pending} /></label>
+      {/if}
+      {#if !active && !existing && !resumeItems && (capabilities?.analysisScenarios?.length ?? 0) > 1}
+        <label>Разбор поступления<select value={analysisScenario} onchange={(event) => {
+          selectedAnalysisScenario = event.currentTarget.value === '1' ? 1 : 2;
+          draft = undefined;
+        }} disabled={pending}>
+          <option value={1}>{analysisScenarioLabel(1)}</option>
+          <option value={2}>{analysisScenarioLabel(2)}</option>
+        </select></label>
+        <p class="meta mode-note">{analysisScenario === 1 ? 'Проверка по требованиям каталога с возможностью учесть досылку к предыдущему разбору.' : 'Система готовит предварительный разбор и уточняет открытые вопросы по участкам документов.'}</p>
+      {/if}
+      {#if !active && !existing && !resumeItems}
+        {#if analysisScenario === 1 && capabilities?.analysisBases?.length}
+          <label>Досылка к разбору<select bind:value={analysisBaseReviewId} onchange={() => draft = undefined} disabled={pending}>
+            <option value="">Новое поступление без предыдущих материалов</option>
+            {#each capabilities.analysisBases as base (base.id)}
+              <option value={base.id}>Поступление №{base.number} · {date(base.createdAt)}</option>
+            {/each}
+          </select></label>
+        {/if}
       {/if}
       {#if !active && !resumeItems && !linkedLetter}
         <label><input type="checkbox" bind:checked={leaveOpen} onchange={() => draft = undefined} disabled={pending} /> Оставить приём открытым</label>
@@ -945,16 +941,20 @@
       {#if totalReceipts !== undefined}<span class="meta">Всего · {count(totalReceipts)}</span>{/if}
     </div>
     {#if list.length}
-      <div class="table-wrap">
+      <div class="table-wrap receipt-register">
         <table><thead><tr><th>Поступление</th><th>Канал</th><th>Разбор</th><th>Опись</th><th>Принято</th></tr></thead>
           <tbody>
             {#each list as receipt (receipt.receiptId)}
               <tr>
                 <td><a class="row-link" href={url(receipt.receiptId)} aria-current={receipt.receiptId === activeReceipt ? 'true' : undefined}>Поступление №{receipt.number}</a></td>
-                <td>{receipt.source === 'import' ? 'Ссылка' : 'Файлы'}</td>
-                <td>{analysisScenarioLabel(receipt.analysisScenario ?? 2)}</td>
+                <td class="channel">{receipt.source === 'import' ? 'Ссылка' : 'Файлы'}</td>
+                <td class="mode">{analysisScenarioLabel(receipt.analysisScenario ?? 2)}</td>
                 <td>{receipt.inventoryOpen ? 'Открыта' : 'Зафиксирована'}</td>
-                <td>{date(receipt.createdAt)}</td>
+                <td>{date(receipt.createdAt)}
+                  <details class="receipt-more"><summary>Подробнее</summary>
+                    <span>Канал · {receipt.source === 'import' ? 'Ссылка' : 'Файлы'}</span>
+                    <span>Разбор · {analysisScenarioLabel(receipt.analysisScenario ?? 2)}</span>
+                  </details></td>
               </tr>
             {/each}
           </tbody>
@@ -1136,6 +1136,26 @@
   {/if}
 {/if}
 
+{#if progressSlice}
+  <details class="summary-disclosure"><summary>Ход проверки комплекта</summary>
+    <WorkProgress slice={progressSlice} {api} canEdit={context.canEdit} refresh={renew} />
+  </details>
+{/if}
+
 <style>
+  .intake-sheet { max-width:860px; border-top:3px solid var(--accent); }
+  .intake-sheet form { max-width:660px; }
+  input.file-picker { border:1px dashed #91a3bc; background:#f5f8fd; padding:15px; min-height:62px; }
+  input::file-selector-button { color:var(--accent-text); background:white; padding:7px 12px; border:1px solid #a8b7cf; border-radius:4px; margin-inline-end:12px; }
+  .mode-note { margin:0; }
+  .receipt-more { display:none; }
+  @media(max-width:680px){
+    .receipt-register table { width:100%; min-width:0; table-layout:fixed; }
+    .receipt-register :is(td,th){white-space:normal; overflow-wrap:anywhere; padding:.6rem .45rem;}
+    .receipt-register thead th:nth-child(2), .receipt-register thead th:nth-child(3),
+    .receipt-register .channel,.receipt-register .mode {display:none;}
+    .receipt-more {display:block;margin-top:.4rem;font-size:.85rem;}
+    .receipt-more span {display:block;margin-top:.3rem;}
+  }
   .receipt-actions { margin-bottom: .8rem; }
 </style>

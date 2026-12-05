@@ -7,11 +7,12 @@
   import Notice from '../lib/Notice.svelte';
   import PackagePreparation from '../lib/PackagePreparation.svelte';
   import ReceiptEvidenceChain from '../lib/ReceiptEvidenceChain.svelte';
+  import StartDecision from '../lib/StartDecision.svelte';
   import WorkProgress from '../lib/WorkProgress.svelte';
   import TerraReadingProgress, { type TerraReading } from '../lib/TerraReadingProgress.svelte';
 
-  let { api, context, projection, open, renew }: {
-    api: Api; context: WorkspaceProps; projection?: Projection; open: OpenEvidence; renew: () => void;
+  let { api, context, projection, open, renew, confirmedStop }: {
+    confirmedStop?: string; api: Api; context: WorkspaceProps; projection?: Projection; open: OpenEvidence; renew: () => void;
   } = $props();
   const facadeMode = $derived(context.project.intakeMode && !context.scopeId && !context.project.scopeId);
   const projectId = $derived(context.project.id);
@@ -117,15 +118,24 @@
 </script>
 
 {#if workSlice && facadeMode && terra?.enabled}
-  <TerraReadingProgress data={terra} slice={workSlice} updatedAt={terraUpdated} error={terraError} canEdit={context.canEdit} />
+  <TerraReadingProgress pinnedSlice={context.params.get('slice')} {confirmedStop} {api} contextId={context.params.get('context')} refreshKey={context.refreshKey} data={terra} slice={workSlice} updatedAt={terraUpdated} error={terraError} canEdit={context.canEdit}>
+    {#snippet documents()}{#if terra?.receipt}<PackagePreparation {api} projectId={context.project.id} receiptId={terra.receipt.receiptId} refreshKey={context.refreshKey} compact />{/if}{/snippet}
+  </TerraReadingProgress>
   {#if terra.receipt}
-    {#key terra.receipt.receiptId}
-      <ReceiptEvidenceChain {api} projectId={context.project.id} receiptId={terra.receipt.receiptId} refreshKey={context.refreshKey} />
-    {/key}
-    <PackagePreparation {api} projectId={context.project.id} receiptId={terra.receipt.receiptId} refreshKey={context.refreshKey} compact />
+    <details class="summary-disclosure"><summary>Обработка файлов поступления</summary>
+      {#key terra.receipt.receiptId}
+        <ReceiptEvidenceChain {api} projectId={context.project.id} receiptId={terra.receipt.receiptId} refreshKey={context.refreshKey} />
+      {/key}
+    </details>
   {/if}
 {:else if workSlice && facadeMode && !terra && terraError}
   <section class="card"><h2>Состояние разбора</h2><Notice kind="error" message={'Не удалось загрузить состояние чтения: ' + terraError} /><button onclick={refreshSlice}>Повторить</button></section>
+{:else if workSlice && !workSlice.totals.all && !(workSlice.files?.accepted ?? workSlice.acceptedOccurrences) && !workSlice.activeReceipt && !workSlice.assessment && !context.params.has('context')}
+  <section class="card empty-intake">
+    <h2>Первый комплект документов</h2>
+    <p>Поступлений пока нет.</p>
+    {#if context.canEdit}<a class="button primary" href={scopedUrl(context.project.id,'receipts',{scope:context.scopeId,upload:1})}>Загрузить первый комплект</a>{/if}
+  </section>
 {:else if workSlice}
   {@const selected = chooseWorkArea(workSlice, context.params.get('context'))}
   {@const assessment = selected.assessment}
@@ -136,10 +146,6 @@
   {@const area = assessment?.contextId}
   {@const target = scopedUrl(context.project.id, 'letters', { scope: context.scopeId, context: area })}
   {@const current = currentOperation(selected)}
-  <section class="card stage-flow" aria-labelledby="project-stages-title">
-    <h2 id="project-stages-title">{projectStageLabel('Стадия 1')}</h2>
-    <p>Определите, достаточно ли материалов для начала работ.</p>
-    {#if context.project.stage && context.project.stage !== 'Стадия 1'}<p>Стадия проектирования · {context.project.stage}</p>{/if}
     {#if areas && areas.length > 1 || chooseArea}
       <nav class="actions" aria-label="Область проверки">
         {#each areas ?? [] as item (item.contextId)}
@@ -149,6 +155,19 @@
       </nav>
       {#if chooseArea}<p role="status">{context.params.has('context') ? 'Выбранная область проверки недоступна.' : 'Выберите область, чтобы открыть её требования, заключение и письма.'}</p>{/if}
     {/if}
+    {#if facadeMode && assessment && !chooseArea && accepted}
+      <div class="intake-overview">
+        <StartDecision {api} {projectId} contextId={area} version={assessment.version} refreshKey={context.refreshKey} />
+        <section class="card checkpoint">
+          <h2>Комплектность исходных данных</h2>
+          <p class="total"><strong>{count(assessment.checked ?? assessment.covered)}</strong> / {count(assessment.total)}</p>
+          <p>Проверено требований</p>
+          <a class="button primary" href={requirementsUrl(selected)}>Открыть требования и источники</a>
+        </section>
+      </div>
+    {/if}
+  <section class="card stage-flow" aria-labelledby="project-stages-title">
+    <h2 id="project-stages-title">Работа с комплектом</h2>
     <details open={current === 1} class:active-step={current === 1}>
       <summary aria-current={current === 1 ? 'step' : undefined}>{#if current === 1}<span class="step-label">Текущий шаг</span>{/if}1. Приём документов · {workSlice.totals.all ? 'Поступлений ' + workSlice.totals.all : 'Материалы ещё не поступили'}</summary>
       {#if receipt}<a href={receiptUrl('all', receipt.receiptId)}>Поступление №{receipt.number}</a>{/if}
@@ -181,7 +200,7 @@
       {#if assessment?.letter !== undefined}<a href={requirementsUrl(selected, 'letter')}>Основания для письма · {assessment.letter}</a>{/if}
       {#if !chooseArea}<a class="button" href={target}>Открыть письма и основания</a>{/if}
     </details>
-    <p class="meta">{projectStageLabel('Стадия 2')} · Пока недоступна</p>
+
   </section>
   <div class="metrics" aria-label="Поступления в текущей проверке">
     {#each workSlice.filters as item (item.filter)}
@@ -205,6 +224,11 @@
 {#if error}<Notice message={'Состояние проекта · ' + error} /><button onclick={refreshSlice}>Обновить обзор</button>{/if}
 
 <style>
+  .intake-overview { display:grid; grid-template-columns:minmax(0,.82fr) minmax(0,1.4fr); gap:16px; margin-bottom:16px; }
+  .checkpoint { margin:0; }
+  .total { margin:.5rem 0 0; color:var(--muted); font-size:1.2rem; }
+  .total strong { font-size:2.5rem; color:var(--ink); }
+  @media(max-width:740px) { .intake-overview { grid-template-columns:minmax(0,1fr); } }
   .reading-step { padding: .7rem .8rem .85rem; }
   .reading-step h3 { font-size: 1rem; margin-block: 0 .35rem; }
   .stage-flow > details, .reading-step { margin-block: .5rem; border: 1px solid var(--line); border-radius: .4rem; }
@@ -217,7 +241,7 @@
 </style>
 
 {#if projection?.changes?.length}
-  <section class="card"><h2>Последние изменения</h2>
+  <details class="summary-disclosure"><summary>Последние изменения</summary>
     <ul class="plain-list">{#each projection.changes as event (event.cursor)}<li>{date(event.createdAt)} · {label(event.type)}</li>{/each}</ul>
-  </section>
+  </details>
 {/if}

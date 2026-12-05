@@ -234,8 +234,8 @@
       </form>
     </details>
   {/if}
-  <Notice kind="error" message={readError} />
-  <Notice kind="error" message={detailError} />
+  {#if readError}<Notice kind="error" message={'Не удалось загрузить список адресных вопросов. ' + readError} /><button onclick={renew}>Обновить вопросы</button>{/if}
+  {#if detailError}<Notice kind="error" message={'Не удалось открыть выбранный вопрос. ' + detailError} /><button onclick={renew}>Обновить вопрос</button>{/if}
   <Notice kind="error" message={commandError} />
   <Notice kind="success" message={status} />
   {#if list.length}

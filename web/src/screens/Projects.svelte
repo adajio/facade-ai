@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { describe, query, type Api } from '../lib/http';
+  import { ApiError, describe, query, type Api } from '../lib/http';
   import { Commands } from '../lib/commands';
-  import { type Project, type Session } from '../lib/contracts';
+  import type { Project, ProjectListProcessing, Session } from '../lib/contracts';
+  import { projectProcessingPageSize } from '../../../src/modules/work-slice/processing-contract';
   import { projectStageLabel } from '../lib/project-stages';
   import { projectUrl } from '../lib/routes';
   import { scopedUrl } from '../lib/workspace';
+  import { mainStep, processDetail, processTitle } from '../lib/process-status';
   import { date, label } from '../lib/format';
+  import UiIcon from '../lib/UiIcon.svelte';
   import Notice from '../lib/Notice.svelte';
 
   let { api, session, refresh }: { api: Api; session: Session; refresh: () => Promise<void> } = $props();
@@ -27,7 +30,67 @@
     project.name.toLocaleLowerCase('ru').includes(filter.trim().toLocaleLowerCase('ru'))
   ));
   let canCreate = $derived(session.actions?.includes('organization:create-project') ?? false);
+  let processing = $state<ProjectListProcessing['projects']>({});
+  let checkedProjects = $state(new Set<string>());
+  let processingStale = $state(false);
+  let refreshProcessing = $state<() => void>();
+  let processingIds = $derived(projects.filter(project => !project.scopeId).map(project => project.id).sort().join(','));
 
+  $effect(() => {
+    if (!processingIds) return;
+    const ids = processingIds.split(',');
+    const batches: string[][] = [];
+    for (let i = 0; i < ids.length; i += projectProcessingPageSize) {
+      batches.push(ids.slice(i, i + projectProcessingPageSize));
+    }
+    const lifetime = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let busy = false;
+    let queued = false;
+    async function load() {
+      if (lifetime.signal.aborted || document.hidden) return;
+      if (busy) {
+        queued = true;
+        return;
+      }
+      busy = true;
+      clearTimeout(timer);
+      let delay = 30_000;
+      try {
+        const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]);
+        const responses = await Promise.all(batches.map(batch =>
+          api.json<ProjectListProcessing>(query('/api/me/project-processing', { projectIds: batch.join(',') }), { signal })));
+        if (lifetime.signal.aborted) return;
+        const current = Object.fromEntries(responses.flatMap(response => Object.entries(response.projects)));
+        processing = current;
+        checkedProjects = new Set(ids);
+        processingStale = false;
+        if (Object.values(current).some(receipt => receipt?.steps.some(step => step.state !== 'done'))) delay = 12_000;
+      } catch (problem) {
+        if (lifetime.signal.aborted) return;
+        if (problem instanceof ApiError && [401, 403, 404].includes(problem.status)) {
+          processing = {};
+          if (problem.status !== 404 || checkedProjects.size) checkedProjects = new Set(ids);
+        }
+        processingStale = true;
+      } finally {
+        busy = false;
+        if (!lifetime.signal.aborted && !document.hidden) timer = setTimeout(load, queued ? 0 : delay);
+        queued = false;
+      }
+    }
+    const reload = () => { void load(); };
+    refreshProcessing = reload;
+    reload();
+    window.addEventListener('online', reload);
+    document.addEventListener('visibilitychange', reload);
+    return () => {
+      lifetime.abort();
+      clearTimeout(timer);
+      window.removeEventListener('online', reload);
+      document.removeEventListener('visibilitychange', reload);
+    };
+  });
 
   $effect(() => {
     const search = filter.trim();
@@ -79,6 +142,12 @@
     error = '';
   }
 
+  function refreshList() {
+    refreshSearch++;
+    refreshProcessing?.();
+    void refresh();
+  }
+
   onMount(() => {
     if (canCreate && !session.projects.length) show();
   });
@@ -104,7 +173,7 @@
 
 <main id="main" class="standalone projects">
   <div class="heading">
-    <div><h1>Проекты</h1><p>Поступления и комплектность проектных данных</p></div>
+    <h1>Проекты</h1>
     {#if canCreate}<button type="button" class="primary" onclick={show}>Создать проект</button>{/if}
   </div>
 
@@ -125,36 +194,58 @@
   {/if}
 
   {#if !creating}<Notice kind="error" message={error} />{/if}
-  <section class="card table-card" aria-labelledby="list-title">
-    <div class="card-header">
-      <h2 id="list-title">Доступные проекты</h2>
-      <label class="inline-label">Поиск<input type="search" maxlength="200" value={filter} oninput={(e) => updateFilter(e.currentTarget.value)} placeholder="Название проекта" /></label>
-      <button type="button" class="quiet" onclick={() => { refreshSearch++; void refresh(); }}>Обновить</button>
+  <section class="register" aria-label="Доступные проекты">
+    <div class="register-tools">
+      <label class="search">Поиск<input type="search" maxlength="200" value={filter} oninput={(e) => updateFilter(e.currentTarget.value)} placeholder="Название проекта" /></label>
+      <button type="button" class="quiet" onclick={refreshList}>Обновить</button>
     </div>
     {#if projects.length}
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Проект</th><th>Стадия проекта</th><th>Последнее поступление</th><th>Роль</th><th>Перечень требований</th></tr></thead>
-          <tbody>
-            {#each projects as project (project.id)}
-              <tr>
-                <td><a class="row-link" href={project.scopeId
-                  ? scopedUrl(project.id, 'fragments', { scope: project.scopeId })
-                  : projectUrl(project.id)}>{project.name}<span class="open-project" aria-hidden="true">{project.scopeId ? 'Открыть фрагменты' : 'Открыть проект'} →</span></a></td>
-                <td>{project.scopeId ? 'Опубликованный фрагмент' : project.stage ? projectStageLabel(project.stage) : 'Уточняется'}</td>
-                <td>{#if project.scopeId}—{:else}
-                  {#if project.receiptState === 'awaiting_receipt'}Ожидается первый комплект
-                  {:else if project.receiptState}№{project.receiptNumber} · {project.receiptState === 'inventory_open' ? 'Опись открыта' : 'Опись закрыта'}
-                  {:else}Состояние поступления неизвестно{/if}
-                  {#if project.lastActivityAt}<small class="open-project">Последнее изменение · {date(project.lastActivityAt)}</small>{/if}
-                {/if}</td>
-                <td>{label(project.role)}</td>
-                <td>{project.catalog ? project.catalog.name + ' · ' + project.catalog.revision : project.scopeId ? '—' : 'Нет рабочего каталога'}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+      <ul class="project-list">
+        {#each projects as project (project.id)}
+          {@const receipt = processing[project.id]}
+          {@const step = receipt && mainStep(receipt.steps)}
+          <li>
+            <div class="project-title">
+              <div class="project-icon"><UiIcon name="building" size={25}/></div>
+              <div>
+                <a class="row-link" href={project.scopeId ? scopedUrl(project.id, 'fragments', {scope:project.scopeId}) : projectUrl(project.id)}>{project.name}</a>
+                <p>{project.scopeId ? 'Опубликованный фрагмент' : project.stage ? projectStageLabel(project.stage) : 'Стадия уточняется'}</p>
+              </div>
+            </div>
+            <div class="receipt-state">
+              {#if !project.scopeId && (!checkedProjects.has(project.id) || Object.hasOwn(processing, project.id))}
+                {#if receipt}
+                  <a href={projectUrl(project.id, 'receipts', receipt.receiptId)}>Поступление №{receipt.number}</a>
+                  <strong class:attention={step?.state === 'failed' || step?.state === 'stopped'}>
+                    {processTitle(step ?? undefined)}
+                  </strong>
+                  {#if processingStale}<small>Статус не обновлён</small>
+                  {:else if step}
+                    {@const detail = processDetail(step, receipt.steps)}
+                    {#if detail}<small>{detail}</small>{/if}
+                  {:else if receipt.number === project.receiptNumber && project.receiptState}
+                    <small>{project.receiptState === 'inventory_open' ? 'Опись открыта' : 'Опись закрыта'}</small>
+                  {/if}
+                  {#if receipt.latest}
+                    <small class="latest-receipt"><a href={projectUrl(project.id, 'receipts', receipt.latest.receiptId)}>Последнее поступление №{receipt.latest.number}</a>
+                      · {processTitle(mainStep(receipt.latest.steps))}</small>
+                  {/if}
+                {:else if receipt === null || project.receiptState === 'awaiting_receipt'}
+                  Ожидается первый комплект
+                {:else if project.receiptState}
+                  Поступление №{project.receiptNumber} · {project.receiptState === 'inventory_open' ? 'Опись открыта' : 'Опись закрыта'}
+                {:else}
+                  Нет сведений о поступлении
+                {/if}
+                {#if !receipt && project.lastActivityAt}<small>{date(project.lastActivityAt)}</small>{/if}
+              {/if}
+            </div>
+            <details><summary aria-label={'Сведения о проекте ' + project.name}>Сведения</summary>
+              <dl><dt>Роль</dt><dd>{label(project.role)}</dd><dt>Перечень требований</dt><dd>{project.catalog ? project.catalog.name + ' · ' + project.catalog.revision : 'Не указан'}</dd></dl>
+            </details>
+          </li>
+        {/each}
+      </ul>
     {:else}
       <p class="empty">{filter.trim() && !results && !error ? 'Выполняется поиск…' : filter.trim() ? 'По этому названию проекты не найдены.' : 'Список проектов пока пуст.'}</p>
     {/if}
@@ -163,5 +254,23 @@
 </main>
 
 <style>
-  .open-project { display: block; margin-top: .2rem; font-size: .86em; }
+  .projects { max-width:1080px; margin-block:clamp(1.5rem,5vw,5rem); }
+  .register { background:var(--paper); border:1px solid var(--line); border-radius:9px; }
+  .register-tools { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:15px 20px; border-bottom:1px solid var(--line); }
+  .search { display:flex; align-items:center; gap:12px; }
+  .project-list { list-style:none; margin:0; padding:0; }
+  .project-list li { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(0,1fr) minmax(0,.7fr); gap:20px; align-items:start; padding:22px; }
+  .project-list li + li { border-top:1px solid var(--line); }
+  .project-title { display:flex; align-items:start; gap:14px; }
+  .project-title > div { min-width:0; }
+  .project-icon { flex:none; width:43px; height:48px; display:grid; place-items:center; background:var(--tint); color:var(--accent-text); border-radius:4px; }
+  .row-link { color:var(--ink); font-size:1.05rem; overflow-wrap:anywhere; }
+  p,small { display:block; margin:.25rem 0 0; color:var(--muted); font-size:.84rem; }
+  .receipt-state,details { font-size:.9rem; }
+  .receipt-state strong { display:block; margin-top:.2rem; font-weight:600; }
+  .receipt-state .attention { color:var(--danger); }
+  .receipt-state .latest-receipt { margin-top:.65rem; }
+  details summary { color:var(--accent-text); }
+  dl { margin:.5rem 0 0; } dt { color:var(--muted); } dd { margin:0 0 .4rem; }
+  @media(max-width:720px) { .project-list li { grid-template-columns:minmax(0,1fr); gap:9px; } .receipt-state:empty { display:none; } }
 </style>

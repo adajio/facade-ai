@@ -15,13 +15,13 @@
 </script>
 
 {#if !changes}
-  <p class="meta row-change">Нет данных для сравнения с первоначальным разбором</p>
+  {#if !compact}<p class="meta row-change">Нет данных для сравнения с первоначальным разбором</p>{/if}
 {:else if changes.baselineId === null}
-  <p class="meta row-change">Первоначальный разбор</p>
+  {#if !compact}<p class="meta row-change">Первоначальный разбор</p>{/if}
 {:else if !change}
-  <p class="meta row-change">Нет данных для сравнения по позиции</p>
+  {#if !compact}<p class="meta row-change">Нет данных для сравнения по позиции</p>{/if}
 {:else if !change.changed}
-  <p class="meta row-change">{earlierReceipt ? 'С предыдущего поступления без изменений' : 'С первоначального разбора без изменений'}</p>
+  {#if !compact}<p class="meta row-change">{earlierReceipt ? 'С предыдущего поступления без изменений' : 'С первоначального разбора без изменений'}</p>{/if}
 {:else if compact}
   <p class="meta row-change">
     <strong>{status}</strong>
@@ -40,7 +40,6 @@
     {#if findingChanged}
       <dl class="findings">
         <dt>{earlierReceipt ? 'Вывод по предыдущему поступлению' : 'Первоначальный вывод'}</dt><dd>{change.previousFinding}</dd>
-        <dt>Вывод в этой редакции</dt><dd>{row.finding}</dd>
       </dl>
     {/if}
     {#if change.analysisChanged}

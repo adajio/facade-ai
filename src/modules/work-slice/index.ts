@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { authorize, readSession, touchSession, uuid } from '../access/auth.js';
 import { transaction } from '../access/commands.js';
 import { AccessError, invalid, sendAccessError, unavailable } from '../access/errors.js';
+import { projectListProcessing, receiptProcesses } from './processing.js';
+import { projectProcessingPageSize } from './processing-contract.js';
 import { getInventory } from '../intake/receipts.js';
 import { inProjectionSnapshot } from '../supplements/events.js';
 import { optionalIdentifier, pageLimit } from '../supplements/inputs.js';
@@ -18,6 +20,28 @@ export async function register(app: FastifyInstance) {
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AccessError) return sendAccessError(error, request, reply);
     throw error;
+  });
+
+  app.get<{ Querystring: { projectIds?: string } }>('/api/me/project-processing', async (request) => {
+    const session = await readSession(db, request);
+    const value = request.query.projectIds;
+    const requested = typeof value === 'string' ? value.split(',') : [];
+    if (!requested.length || requested.length > projectProcessingPageSize) {
+      throw invalid('invalid_project_processing_batch');
+    }
+    const projectIds = [...new Set(requested.map(uuid))];
+    return projectListProcessing(db, projectIds, session);
+  });
+
+  app.get<{ Params: { projectId: string } }>('/api/projects/:projectId/processing-status', async (request) => {
+    const projectId = uuid(request.params.projectId);
+    return transaction(db, async (tx) => {
+      const session = await readSession(tx, request);
+      await authorize(tx, session, { action: 'project:read', projectId });
+      const result = await receiptProcesses(tx, projectId);
+      await touchSession(tx, session);
+      return result;
+    });
   });
 
   app.get<Current>(base + '/current', async (request) => {

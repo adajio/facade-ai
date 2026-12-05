@@ -30,7 +30,7 @@
   let current = $derived((context.filter || triage || 'all') as Triage);
   let visible = $derived((snapshot?.questions ?? []).filter((item) =>
     matchesSelection(item, current)));
-  let row = $derived(selected || context.objectId ? visible.find((entry) => entry.id === (selected || context.objectId)) : visible[0]);
+  let row = $derived(selected || context.objectId ? snapshot?.questions.find((entry) => entry.id === (selected || context.objectId)) : visible[0]);
   let action = $state('confirm');
   let reason = $state('');
   let correction = $state('covered');
@@ -256,6 +256,12 @@
       {#if row}
         <section class="card" aria-labelledby="assessment-row">
           <h2 id="assessment-row">{requirementTitle(row.requirement)}</h2>
+          {#if context.objectId === row.id}
+            <a href={scopedUrl(context.project.id, 'completeness', {
+              scope: context.scopeId, filter: context.filter, revision: context.revision,
+              seen: context.params.get('seen'), slice: context.params.get('slice'),
+            })}>К списку требований</a>
+          {/if}
           <dl class="details">
             <dt>Редакция вопроса</dt><dd>{row.version}</dd>
             <dt>Машинный вывод</dt><dd>{label(row.machine.outcome)}</dd>
@@ -313,6 +319,11 @@
               <ul class="plain-list">{#each row.history as decision}<li>{label(decision?.outcome)} · {decision?.reason} · {date(decision?.createdAt)}</li>{/each}</ul>
             </details>
           {/if}
+          {#if row.letterEligible && !historical}
+            <p><a class="button" href={scopedUrl(context.project.id, 'letters', {
+              scope: context.scopeId, requirement: row.id, filter: context.filter, slice: context.params.get('slice'),
+            })}>Проверить основания для письма</a></p>
+          {/if}
           {#if context.canEdit && !historical}
             <form onsubmit={saveQuestion}>
               <label>Действие
@@ -348,6 +359,8 @@
             </form>
           {/if}
         </section>
+      {:else if context.objectId}
+        <p class="card" role="status">Требование недоступно в выбранной версии оценки.</p>
       {/if}
     </div>
     <Notice kind="error" message={operationError} />

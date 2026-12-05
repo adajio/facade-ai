@@ -14,6 +14,7 @@
   const path = $derived(projectV1(projectId) + '/preliminary-package-reviews/' + id(reviewId) + '/scenario-one-letter');
   const labels: Record<Kind,string> = { draft: 'Редакция черновика', sent: 'Зафиксированная отправка', response: 'Ответ заказчика' };
   let letter = $state<Letter>();
+  let input = $state<HTMLTextAreaElement>();
   let text = $state('');
   let response = $state('');
   let requestKey = $state('');
@@ -59,21 +60,26 @@
   }
 
   async function copy() {
+    if (pending || error || !text.trim()) return;
     try {
       await navigator.clipboard.writeText(text);
       status = 'Текст скопирован.';
-    } catch { status = 'Выделите и скопируйте текст из поля.'; }
+    } catch {
+      input?.focus();
+      input?.select();
+      status = 'Текст выделен. Скопируйте его обычной командой копирования.';
+    }
   }
 </script>
 
 <Notice kind="error" message={error} />
 {#if letter}
   <label>Текст черновика
-    <textarea bind:value={text} rows="14" disabled={pending} readonly={!isCurrent}></textarea>
+    <textarea bind:this={input} bind:value={text} rows="14" disabled={pending} readonly={!isCurrent}></textarea>
   </label>
   <div class="actions">
     <button type="button" disabled={pending || !isCurrent || !changed || !text.trim()} onclick={() => record('draft')}>Сохранить редакцию</button>
-    <button type="button" onclick={copy}>Скопировать текст</button>
+    <button type="button" disabled={pending || Boolean(error) || !text.trim()} onclick={copy}>Скопировать предварительный текст</button>
     <button type="button" disabled={pending || changed || !isCurrent} onclick={() => record('sent')}>Отметить внешнюю отправку</button>
     <a href={scopedUrl(projectId,'receipts',{ upload: '1', analysisBase: reviewId })}>Загрузить досылку</a>
     {#if letter.history.some(event => event.kind === 'sent')}
@@ -112,6 +118,8 @@
   {#if error}
     <button type="button" onclick={() => load(undefined, false)}>Получить текущую редакцию с сервера</button>
   {/if}
+{:else if !error}
+  <p role="status">Загружаем сохранённый черновик…</p>
 {/if}
 
 <style>

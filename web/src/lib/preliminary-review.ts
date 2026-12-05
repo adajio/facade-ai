@@ -64,8 +64,7 @@ export function preliminaryNextAction(row: PreliminaryRow) {
       ? unresolved.scope.reason : unresolved.letter.kind === 'omit' ? unresolved.letter.text : unresolved.finding;
     return unresolved.label + ' · ' + action;
   }
-  if (row.status === 'present' && analysis?.properties.length) return 'Открытых уточнений по сохранённому разбору нет.';
-  return 'Адресный вопрос пока не сформирован.';
+  return undefined;
 }
 
 export function preliminaryQuestions(rows: PreliminaryRow[]) {
@@ -74,8 +73,9 @@ export function preliminaryQuestions(rows: PreliminaryRow[]) {
   ])).values()];
   const normalize = (text: string) => text.normalize('NFC').toLocaleLowerCase('ru')
     .replaceAll('ё','е').replace(/\s+/gu,' ').trim().replace(/[.!?]+$/u,'');
-  const questions = new Map<string, { key: string; subjects: Set<string>; property: string; text: string; sources: PreliminarySource[] }>();
+  const questions = new Map<string, { key: string; subjects: Set<string>; rowKeys: Set<string>; property: string; text: string; sources: PreliminarySource[] }>();
   for (const row of rows) {
+    if (row.analysis?.applicability.kind === 'excluded') continue;
     for (const property of row.analysis?.properties ?? []) {
       const text = preliminaryLetterQuestion(property);
       if (!text) continue;
@@ -83,8 +83,9 @@ export function preliminaryQuestions(rows: PreliminaryRow[]) {
       const identity = JSON.stringify([normalize(text),target
         ? [target.element,target.zone,target.purpose,target.variant].map(value => normalize(value ?? ''))
         : normalize(property.label)]);
-      const question = questions.get(identity) ?? { key: identity, subjects: new Set<string>(), property: property.label, text, sources: [] };
+      const question = questions.get(identity) ?? { key: identity, subjects: new Set<string>(), rowKeys: new Set<string>(), property: property.label, text, sources: [] };
       question.subjects.add(row.title + ' · ' + property.label);
+      question.rowKeys.add(row.key);
       question.sources = unique([...question.sources, ...property.sources, ...(property.response?.sources ?? []),
         ...(property.scope?.sources ?? []), ...(row.analysis?.tensions.filter(tension => tension.propertyKey === property.key)
           .flatMap(tension => tension.sides.flatMap(side => side.sources)) ?? [])]);

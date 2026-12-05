@@ -98,6 +98,13 @@ test('Остаток комплекта виден рядом с доказан�
   let letter: { id: string; number: number; version: number; status: string; recipient: string; assessmentContextId: string; revisionId: string } | undefined;
   let saved: unknown;
   let stale = false;
+  let textStatus = 200;
+  let waitForCopy: Promise<void> | undefined;
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async (value: string) => sessionStorage.setItem('copied-letter', value),
+    } });
+  });
   function ground(questionId: string, subject: string, questionVersion: number) {
     const action = 'Подтвердить значение';
     return { questionId, subject, questionVersion, decisionId: questionId + '-decision-' + questionVersion,
@@ -167,9 +174,13 @@ test('Остаток комплекта виден рядом с доказан�
       id: 'rev1', status: 'confirmed', items: [{ ...ground('stable', stableTitle, 1), id: 'item', editedWording: null }],
       text, recipient, layout: 'formal', version: 1,
     } });
-    if (pathname.endsWith('/current-text')) return stale
-      ? route.fulfill({ status: 412, json: { code: 'letter_basis_stale', message: 'Основание письма изменилось.' } })
-      : route.fulfill({ json: { text, version: 1, revisionId: 'rev1' } });
+    if (pathname.endsWith('/current-text')) {
+      await waitForCopy;
+      if (textStatus !== 200) return route.fulfill({ status: textStatus, json: { code: 'unavailable', message: 'Проверка временно недоступна.' } });
+      return stale
+        ? route.fulfill({ status: 412, json: { code: 'letter_basis_stale', message: 'Основание письма изменилось.' } })
+        : route.fulfill({ json: { text, version: 1, revisionId: 'rev1' } });
+    }
     return route.fulfill({ json: { items: [] } });
   });
 
@@ -206,6 +217,51 @@ test('Остаток комплекта виден рядом с доказан�
   await expect(page.getByTestId('current-letter-text')).toHaveText(text);
   expect(saved).toEqual({ assessmentContextId: contextId, recipient,
     items: [{ questionId: 'stable', questionVersion: 1, decisionId: 'stable-decision-1' }] });
+
+  const preview = page.getByTestId('current-letter-text');
+  const copy = page.getByRole('button', { name: 'Копировать текст', exact: true });
+  const admission = page.getByText('Редакция допущена по актуальным основаниям.', { exact: false });
+  textStatus = 503;
+  await copy.click();
+  await expect(page.getByText('Проверка временно недоступна.')).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await expect(admission).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Выгрузить TXT' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Зафиксировать отправку' })).toHaveCount(0);
+  textStatus = 200;
+  await page.getByRole('button', { name: 'Повторить проверку допуска' }).click();
+  await expect(preview).toHaveText(text);
+  await copy.click();
+  await expect(page.getByText('Актуальный текст скопирован.')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('copied-letter'))).toBe(text);
+  await page.evaluate(() => sessionStorage.removeItem('copied-letter'));
+
+  let resumeCopy!: () => void;
+  waitForCopy = new Promise<void>(resolve => { resumeCopy = resolve; });
+  const copyStarted = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/current-text'));
+  await copy.click();
+  await copyStarted;
+  await page.getByRole('link', { name: 'Редакция 1' }).click();
+  resumeCopy();
+  waitForCopy = undefined;
+  await expect(page.getByText(text, { exact: true })).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('copied-letter'))).toBeNull();
+  await page.getByRole('link', { name: 'К актуальной редакции' }).click();
+  await expect(preview).toHaveText(text);
+
+  for (const deniedStatus of [403, 404]) {
+    textStatus = deniedStatus;
+    await copy.click();
+    await expect(page.getByText('Ресурс недоступен.', { exact: true })).toBeVisible();
+    await expect(preview).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Основания', exact: true })).toHaveCount(0);
+    await expect(admission).toHaveCount(0);
+    textStatus = 200;
+    await page.reload();
+    await expect(preview).toHaveText(text);
+  }
 
   stale = true;
   await page.locator('.sync-menu > summary').click();
