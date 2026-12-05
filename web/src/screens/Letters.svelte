@@ -53,6 +53,8 @@
   let preview = $state('');
   let previewError = $state('');
   let previewStale = $state(false);
+  let copying = $state(false);
+  let copyRequest: AbortController | undefined;
   let checked = $state<string[]>([]);
   let recipient = $state('');
   let draftRecipient = $state('');
@@ -250,12 +252,10 @@
         if (!draftDirty || revisionId) editFrom(result);
         if (!revisionId && item.status === 'confirmed') {
           try {
-            preview = (await currentText(item, signal)).text;
+            const text = await currentText(item, signal);
+            if (!signal.aborted) preview = text;
           } catch (error) {
-            if (!signal.aborted && !interrupted(error)) {
-              previewError = describe(error);
-              previewStale = error instanceof ApiError && error.code === 'letter_basis_stale';
-            }
+            if (!signal.aborted && !interrupted(error)) rejectCurrentText(error, item.id);
           }
         }
       } catch (error) {
@@ -269,7 +269,12 @@
     api.json<Page<Supplement>>(query(projectApi(projectId) + '/supplements/links', { letterId }), { signal })
       .then((page) => linked = page.items)
       .catch((error) => { if (!interrupted(error)) linked = []; });
-    return () => abort.abort();
+    return () => {
+      abort.abort();
+      copyRequest?.abort();
+      copyRequest = undefined;
+      copying = false;
+    };
   });
 
   onMount(() => {
@@ -321,8 +326,8 @@
     }
   }
 
-  async function run(task: () => Promise<void>, version?: number, recheck = true) {
-    if (busy) return false;
+  async function run(task: () => Promise<void>, version?: number) {
+    if (busy || copying) return false;
     problem = '';
     status = '';
     busy = true;
@@ -344,7 +349,7 @@
       return false;
     } finally {
       busy = false;
-      if (recheck) renew();
+      renew();
     }
   }
 
@@ -404,21 +409,70 @@
     }, head.version);
   }
 
-  function currentText(head: Letter, signal?: AbortSignal) {
+  async function currentText(head: Letter, signal: AbortSignal) {
     const version = issue(head.version).version!;
-    return api.json<{ text: string; version: number; revisionId: string }>(path(head.id) + '/current-text', {
+    const result = await api.json<{ text: string; version: number; revisionId: string }>(path(head.id) + '/current-text', {
       signal, headers: { 'If-Match': version },
     });
+    if (result.version !== head.version || result.revisionId !== head.revisionId) {
+      throw new ApiError(412, 'letter_revision_changed', 'Редакция письма изменилась.');
+    }
+    return result.text;
   }
 
-  function copy() {
+  function rejectCurrentText(error: unknown, letterId: string) {
+    preview = '';
+    if (denied(error)) {
+      letters = letters.filter(item => item.id !== letterId);
+      letter = undefined;
+      revision = undefined;
+      sentBasis = undefined;
+      sentText = '';
+      wording = {};
+      draftDirty = false;
+      detailError = describe(error);
+      return;
+    }
+    previewStale = error instanceof ApiError && error.code === 'letter_basis_stale';
+    previewError = error instanceof ApiError && error.status === 412 && !previewStale
+      ? 'Редакция письма изменилась. Повторите проверку допуска.'
+      : describe(error);
+  }
+
+  async function copy() {
     const head = current;
-    if (!head) return;
-    void run(async () => {
-      const result = await currentText(head);
-      await navigator.clipboard.writeText(result.text);
-      status = 'Актуальный текст скопирован.';
-    }, head.version, false);
+    if (!head || historical || !preview || busy || copying) return;
+    const target = editorTarget;
+    const refreshKey = context.refreshKey;
+    const request = new AbortController();
+    copyRequest = request;
+    copying = true;
+    problem = '';
+    status = '';
+    const stillCurrent = () => !request.signal.aborted && editorTarget === target && context.refreshKey === refreshKey &&
+      current?.version === head.version && current.revisionId === head.revisionId;
+    try {
+      let text: string;
+      try {
+        text = await currentText(head, request.signal);
+      } catch (error) {
+        if (stillCurrent() && !interrupted(error)) rejectCurrentText(error, head.id);
+        return;
+      }
+      if (!stillCurrent()) return;
+      preview = text;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (stillCurrent()) status = 'Актуальный текст скопирован.';
+      } catch {
+        if (stillCurrent()) problem = 'Не удалось скопировать текст. Его можно выделить в предпросмотре.';
+      }
+    } finally {
+      if (copyRequest === request) {
+        copyRequest = undefined;
+        copying = false;
+      }
+    }
   }
 
   function exportLetter(format: Export['format']) {
@@ -442,7 +496,7 @@
   }
 
   function prepareSent() {
-    if (!currentRevision || currentRevision.status !== 'confirmed') return;
+    if (!currentRevision || currentRevision.status !== 'confirmed' || copying || !historical && !preview) return;
     itemIds = currentRevision.items.map((item) => item.id);
     sentText = currentRevision.text;
     sentRecipient = currentRevision.recipient;
@@ -638,10 +692,10 @@
                 <p>Редакция допущена по актуальным основаниям. Подтверждённых пунктов · {currentRevision.items.length}.</p>
                 <pre data-testid="current-letter-text">{preview}</pre>
                 <div class="actions">
-                  <button type="button" disabled={busy} onclick={copy}>Копировать текст</button>
+                  <button type="button" disabled={busy || copying} onclick={copy}>Копировать текст</button>
                   {#if context.canEdit}
-                    <button type="button" disabled={busy} onclick={() => exportLetter('txt')}>Выгрузить TXT</button>
-                    <button type="button" disabled={busy} onclick={() => exportLetter('docx')}>Выгрузить DOCX</button>
+                    <button type="button" disabled={busy || copying} onclick={() => exportLetter('txt')}>Выгрузить TXT</button>
+                    <button type="button" disabled={busy || copying} onclick={() => exportLetter('docx')}>Выгрузить DOCX</button>
                   {/if}
                 </div>
               {:else if previewError}
@@ -656,8 +710,8 @@
               <p>Для отправки требуется подтверждение этой редакции.</p>
               <pre>{currentRevision.text}</pre>
             {/if}
-            {#if context.canEdit && currentRevision.status === 'confirmed'}
-              <button type="button" onclick={prepareSent}>Зафиксировать отправку</button>
+            {#if context.canEdit && currentRevision.status === 'confirmed' && (historical || preview)}
+              <button type="button" disabled={copying} onclick={prepareSent}>Зафиксировать отправку</button>
             {/if}
           {/if}
         </section>

@@ -57,6 +57,8 @@ test('project list status follows the highest-priority receipt and full-project 
   assert.equal(initial[project].receiptId, blocked);
   assert.equal(initial[project].steps[0].reason, 'request_rejected');
   assert.equal(initial[project].reviewId, undefined);
+  assert.equal(initial[project].latest.receiptId, latest);
+  assert.equal(initial[project].latest.steps[0].reason, 'awaiting_response');
   assert.equal((await app.inject({ url: '/api/me', headers })).json().projects.find(row => row.id === project).receiptNumber,
     (await db.query('SELECT number::float8 FROM intake_receipts WHERE id=$1', [latest])).rows[0].number);
 
@@ -76,15 +78,19 @@ test('project list status follows the highest-priority receipt and full-project 
   const stillBlocked = await get();
   assert.equal(stillBlocked[project].receiptId, blocked);
   assert.equal(stillBlocked[project].reviewId, currentReview);
+  assert.equal(stillBlocked[project].latest.reviewId, latestReview);
   const inside = await app.inject({ url: '/api/projects/' + project + '/processing-status', headers });
   assert.equal(inside.statusCode, 200, inside.payload);
-  assert.equal(inside.json().receipts.find(row => row.receiptId === blocked).reviewId, currentReview);
+  const { receipts } = inside.json();
+  assert.equal(receipts.find(row => row.receiptId === blocked).reviewId, currentReview);
+  assert.deepEqual(receipts[0], stillBlocked[project].latest);
 
   await db.query(`INSERT INTO project_reading_activity(project_id,receipt_id,stage,status,attempt_key)
     VALUES($1,$2,'primary_review','published','recovered')`, [project, blocked]);
   const recovered = await get();
   assert.equal(recovered[project].receiptId, latest);
   assert.equal(recovered[project].reviewId, latestReview);
+  assert.equal(recovered[project].latest, undefined);
   const { rows: [restricted] } = await db.query("INSERT INTO project_scopes(project_id,name,stage) VALUES($1,'A','1') RETURNING id", [project]);
   await db.query(`UPDATE project_memberships SET role='viewer',scope_id=$2,expires_at=now()+interval '1 hour',reason='Scope only'
     WHERE project_id=$1`, [project, restricted.id]);

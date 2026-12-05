@@ -439,7 +439,7 @@ test('Обзор объясняет остановку чтения и ведё�
   const matrix = card.getByRole('link', { name: 'Открыть требования и источники' });
   await expect(matrix).toHaveAttribute('href', base + '?context=' + contextId);
   const draft = card.getByRole('link', { name: 'Проверить состав письма' });
-  await expect(draft).toHaveAttribute('href', `/projects/${projectId}/letters`);
+  await expect(draft).toHaveAttribute('href', `/projects/${projectId}/letters?context=${contextId}`);
   await draft.focus();
   for (const mode of ['receipt_call_limit', 'no_addressed_goal', 'operator_stopped'] as const) {
     readingMode = mode;

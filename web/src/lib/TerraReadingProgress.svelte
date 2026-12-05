@@ -66,7 +66,7 @@
         {#each results as item}<li><a href={scopedUrl(slice.projectId, 'completeness', {packageReview:report.id, result:item.status, slice:pinnedSlice})}><i class={item.status} aria-hidden="true"></i>{preliminaryStatusLabels[item.status]} <b>{count(item.n)}</b></a></li>{/each}
       </ul>
       <div class="actions"><a class="button primary" href={matrix}>Открыть требования и источники</a>
-        {#if report.draftAvailable}<a href={scopedUrl(slice.projectId, 'letters', { scope:slice.scopeId })}>{report.hasQuestions === false ? 'Проверить состав письма' : 'Открыть черновик письма'}</a>{/if}
+        {#if report.draftAvailable}<a href={report.hasQuestions === false ? scopedUrl(slice.projectId, 'letters', {scope:slice.scopeId, context:contextId ?? slice.assessment?.contextId, slice:pinnedSlice}) : scopedUrl(slice.projectId, 'letters', {packageReview:report.id, slice:pinnedSlice})}>{report.hasQuestions === false ? 'Проверить состав письма' : 'Открыть черновик письма'}</a>{/if}
       </div>
     {:else if receipt}
       <p>Предварительная оценка пока не готова.</p>

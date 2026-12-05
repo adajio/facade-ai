@@ -226,6 +226,10 @@
                   {:else if receipt.number === project.receiptNumber && project.receiptState}
                     <small>{project.receiptState === 'inventory_open' ? 'Опись открыта' : 'Опись закрыта'}</small>
                   {/if}
+                  {#if receipt.latest}
+                    <small class="latest-receipt"><a href={projectUrl(project.id, 'receipts', receipt.latest.receiptId)}>Последнее поступление №{receipt.latest.number}</a>
+                      · {processTitle(mainStep(receipt.latest.steps))}</small>
+                  {/if}
                 {:else if receipt === null || project.receiptState === 'awaiting_receipt'}
                   Ожидается первый комплект
                 {:else if project.receiptState}
@@ -265,6 +269,7 @@
   .receipt-state,details { font-size:.9rem; }
   .receipt-state strong { display:block; margin-top:.2rem; font-weight:600; }
   .receipt-state .attention { color:var(--danger); }
+  .receipt-state .latest-receipt { margin-top:.65rem; }
   details summary { color:var(--accent-text); }
   dl { margin:.5rem 0 0; } dt { color:var(--muted); } dd { margin:0 0 .4rem; }
   @media(max-width:720px) { .project-list li { grid-template-columns:minmax(0,1fr); gap:9px; } .receipt-state:empty { display:none; } }

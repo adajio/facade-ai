@@ -27,6 +27,10 @@
     blocking.receiptId === local.receiptId && !otherStageBlocked));
   const current = $derived(localFirst ? uploadReceipt : focused);
   const step = $derived(current && mainStep(current.steps));
+  const latest = $derived(receipts[0]);
+  const newerReceipt = $derived(!stale && !localFirst && current && latest && latest.number > current.number &&
+    (step?.state === 'failed' || step?.state === 'stopped') ? latest : undefined);
+  const newerUpload = $derived(newerReceipt && local?.receiptId === newerReceipt.receiptId ? uploadDisplay(local) : undefined);
   const localView = $derived(localFirst && local ? uploadDisplay(local) : undefined);
   const visibleState = $derived(localView?.state ?? (stale ? 'unknown' : step?.state ?? 'waiting'));
   const title = $derived(localView?.title ?? (stale ? 'Статус не обновлён' : processTitle(step)));
@@ -34,13 +38,13 @@
     if (localView) return localView.detail;
     if (stale) return checked ? 'В ' + time(checked) + ' · ' + processTitle(step) : 'Не удалось получить сведения об обработке.';
     const message = processDetail(step,current?.steps);
-    return local?.running ? message + ' Параллельно идёт загрузка файлов.' : message;
+    return local?.running && !newerUpload ? message + ' Параллельно идёт загрузка файлов.' : message;
   });
   const receiptId = $derived(localFirst ? local?.receiptId : current?.receiptId);
   const action = $derived.by(() => {
     if (stale || localFirst || !current || !step) return;
     if (canEdit && step.stage === 'archive' && ['archive_encrypted','archive_corrupt'].includes(step.reason ?? '')) {
-      return { text:'Передать копию', href:scopedUrl(projectId,'receipts',{scope:scopeId,upload:1}) };
+      return { text:'Передать новый комплект', href:scopedUrl(projectId,'receipts',{scope:scopeId,upload:1}) };
     }
     if (packageReviews && current.reviewId && step.stage === 'reading' && ['done','stopped'].includes(step.state)) {
       return {text:step.state === 'done' ? 'Открыть разбор' : 'Сверить требования',
@@ -108,6 +112,10 @@
         {:else if receiptId}<a class="receipt" href={receiptLink(receiptId)}>К поступлению</a>{/if}
       </div>
       {#if detail}<p>{detail}</p>{/if}
+      {#if newerReceipt}
+        <p class="newer-receipt"><a href={receiptLink(newerReceipt.receiptId)}>Последнее поступление №{newerReceipt.number}</a>
+          · {newerUpload?.title ?? processTitle(mainStep(newerReceipt.steps))}</p>
+      {/if}
       {#if delayed && step?.changedAt}<p class="last-event">Последнее событие · {eventTime(step.changedAt)}</p>{/if}
       {#if action}<a class="next-action" href={action.href}>{action.text} →</a>{/if}</div>
       {#if stale}<button class="strip-action" onclick={()=>poll?.()}>Обновить статус</button>{/if}
@@ -146,6 +154,7 @@
   .copy{min-width:0;flex:1}.process-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 13px}.process-heading strong{font-size:1rem}.receipt{font-size:.83rem;color:var(--accent)}
   p{margin:3px 0 0;font-size:.88rem;overflow-wrap:anywhere}.strip-action,.other button{background:transparent;border:0;color:var(--accent);font-size:.85rem;padding:6px;min-height:32px;white-space:nowrap}.strip-action:hover,.other button:hover{text-decoration:underline}.expand span{padding-left:3px}
   .next-action{display:inline-block;margin-top:4px;font-weight:600;font-size:.87rem;color:var(--accent);text-underline-offset:3px}
+  .newer-receipt{margin-top:6px}
   .last-event{font-size:.8rem;color:var(--muted)}
   .process-extra small{display:flex;gap:4px 16px;flex-wrap:wrap}
   .process-extra{border-top:1px solid var(--border);padding:12px 17px}.other{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:9px}.other [aria-pressed=true]{text-decoration:underline}

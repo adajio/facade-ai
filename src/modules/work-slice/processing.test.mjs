@@ -116,6 +116,20 @@ test('project processing shows persisted transitions, receipt stops and scoped a
   assert.equal(after.find(r=>r.receiptId===later).steps.find(s=>s.stage==='reading').running,1);
   assert.equal(after.find(r=>r.receiptId===receipt).steps.find(s=>s.stage==='reading').running,0);
 
+  // The deployed deep-reading worker queues jobs under its own kind.
+  const catalogue=randomUUID();
+  await db.query("INSERT INTO catalog_versions(id,organization_id,catalog_key,revision,name,requirements,created_by) VALUES($1,$2,'review',1,'Catalogue','[]',$3)",[catalogue,org,user]);
+  await db.query("UPDATE projects SET project_stage='project',catalog_version_id=$2 WHERE id=$1",[project,catalogue]);
+  await db.query("UPDATE gateway_jobs SET state='done',lease_until=NULL,worker_id=NULL WHERE id=$1",[followup]);
+  await db.query("UPDATE gateway_jobs SET kind='local_terra_production_research',state='ready',payload=$2 WHERE id=$1",
+    [primary,JSON.stringify({packageWindow:{preparationId:prep,productionReview:{catalogVersionId:catalogue,stage:'project'}}})]);
+  const laterReading=async()=>(await receipts()).find(r=>r.receiptId===later).steps.find(s=>s.stage==='reading');
+  assert.equal((await laterReading()).state,'waiting');
+  await db.query("UPDATE gateway_jobs SET state='leased',worker_id='production',lease_until=now()+interval '2 minutes' WHERE id=$1",[primary]);
+  assert.equal((await laterReading()).state,'running');
+  await db.query("UPDATE gateway_jobs SET state='done',worker_id=NULL,lease_until=NULL WHERE id=$1",[primary]);
+  assert.equal((await laterReading()).state,'done');
+
   const upload=randomUUID(),pending=randomUUID();
   await db.query("INSERT INTO intake_occurrences(id,project_id,receipt_id,relative_path,declared_media_type) VALUES($1,$2,$3,'large.pdf','application/pdf')",[pending,project,later]);
   await db.query(`INSERT INTO intake_uploads(id,project_id,receipt_id,occurrence_id,size,sha256,part_size,declaration_hash,expires_at)

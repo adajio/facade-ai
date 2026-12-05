@@ -1,5 +1,6 @@
 import type { AccessDb, SessionAccount } from '../access/auth.js';
 import { memoryVersion } from '../project-memory/contracts.js';
+import { productionDeepReading } from '../harness/directed-reading.js';
 import { waitingForResearchSlot } from '../harness/stops.js';
 import type { ProcessStage, ProcessState, ProcessingStatus, ProjectListProcessing, ReceiptProcess } from './processing-contract.js';
 
@@ -43,25 +44,33 @@ uploads AS (
     FROM intake_imports i JOIN receipts r ON r.id=i.receipt_id WHERE r.manifest_mode IS NULL
 ),
 jobs AS (
-  SELECT j.id,j.project_id,j.subject_id,j.state,j.reason,j.lease_until,j.result,j.payload,
+  SELECT j.id,j.kind,j.project_id,j.subject_id,j.state,j.reason,j.lease_until,j.lease_epoch,j.result,j.payload,j.created_at,
     coalesce(j.payload#>>'{packageWindow,preparationId}',root.payload#>>'{packageWindow,preparationId}') AS preparation,
     (j.state='held' AND ${waitingForResearchSlot('j')}) AS queued_for_slot
   FROM project_ids p JOIN gateway_jobs j ON j.project_id=p.id JOIN gateway_generations g USING(generation_id)
   LEFT JOIN harness_package_followups f ON f.job_id=j.id
   LEFT JOIN gateway_jobs root ON root.id=f.root_job_id
-  WHERE g.current AND j.kind IN ('harness_research','harness_package_followup')
+  WHERE g.current AND j.kind IN ('harness_research','harness_package_followup','${productionDeepReading.kind}')
     AND (j.payload->'packageWindow' IS NULL OR EXISTS (
       SELECT 1 FROM harness_package_branches b JOIN harness_package_windows w ON w.id=b.window_id
       JOIN harness_package_maps m ON m.project_id=w.project_id AND m.version_id=w.version_id AND m.fingerprint=w.map_fingerprint
       WHERE b.job_id=coalesce(f.root_job_id,j.id) AND b.active AND m.active))
 ),
 job_receipts AS (
-  SELECT j.id,p.receipt_id FROM jobs j JOIN intake_package_preparations p ON p.project_id=j.project_id AND p.id::text=j.preparation
+  SELECT j.id,p.receipt_id FROM jobs j JOIN intake_package_preparations p ON p.project_id=j.project_id
+    AND p.id=CASE WHEN pg_input_is_valid(j.preparation,'uuid') THEN j.preparation::uuid END
+    WHERE j.kind<>'${productionDeepReading.kind}' OR EXISTS (
+      SELECT 1 FROM intake_package_preparation_current c JOIN projects project ON project.id=c.project_id
+      WHERE c.project_id=p.project_id AND c.receipt_id=p.receipt_id AND c.manifest_id=p.id
+        AND j.payload#>>'{packageWindow,productionReview,catalogVersionId}'=project.catalog_version_id::text
+        AND j.payload#>>'{packageWindow,productionReview,stage}'=project.project_stage)
   UNION
-  SELECT j.id,v.receipt_id FROM jobs j JOIN intake_reader_jobs v ON v.project_id=j.project_id
-    AND v.version_id::text IN (j.subject_id,j.payload#>>'{place,source,versionId}',
-      j.payload#>>'{dispute,a,place,source,versionId}',j.payload#>>'{dispute,b,place,source,versionId}')
-    WHERE j.preparation IS NULL
+  SELECT j.id,v.receipt_id FROM jobs j
+    CROSS JOIN LATERAL (VALUES (j.subject_id),(j.payload#>>'{place,source,versionId}'),
+      (j.payload#>>'{dispute,a,place,source,versionId}'),(j.payload#>>'{dispute,b,place,source,versionId}')) ref(version)
+    JOIN intake_reader_jobs v ON v.project_id=j.project_id
+      AND v.version_id=CASE WHEN pg_input_is_valid(ref.version,'uuid') THEN ref.version::uuid END
+    WHERE j.preparation IS NULL AND j.kind<>'${productionDeepReading.kind}'
 ),
 activity AS (
   SELECT DISTINCT ON (a.receipt_id) a.receipt_id,a.stage,a.status,a.reason,a.event_time
@@ -128,7 +137,8 @@ facts(receipt_id,stage,state,reason,at) AS (
     WHEN state='held' AND NOT queued_for_slot THEN 'stopped'
     WHEN state='leased' AND lease_until>statement_timestamp() THEN 'running' WHEN state='leased' THEN 'stopped' ELSE 'waiting' END,
     CASE WHEN j.state='leased' AND j.lease_until<=statement_timestamp() THEN 'lease_expired' WHEN j.state='held' AND j.reason IN ('unknown_charge','subscription_outcome_unknown') THEN 'window_unknown'
-      WHEN j.state='done' AND result->>'kind'='final_refusal' THEN 'window_refused' ELSE 'window' END,NULL::timestamptz
+      WHEN j.state='done' AND result->>'kind'='final_refusal' THEN 'window_refused' ELSE 'window' END,
+    coalesce((SELECT max(e.created_at) FROM gateway_outbox e WHERE e.job_id=j.id AND e.lease_epoch=j.lease_epoch),j.created_at)
     FROM job_receipts x JOIN jobs j ON x.id=j.id WHERE state IN ('leased','done','ready','held')
   UNION ALL
   (SELECT DISTINCT ON (r.id) r.id,'reading','stopped',a.reason,a.event_time
@@ -223,8 +233,13 @@ export async function projectListProcessing(db: AccessDb, projectIds: string[], 
   const projects = await processesForProjects(db, projectIds, member);
   return { projects: Object.fromEntries([...projects].map(([projectId, receipts]) => {
     let selected: ReceiptProcess | null = null;
+    let latest: ReceiptProcess | undefined;
     for (const receipt of receipts.values()) {
+      if (!latest || receipt.number > latest.number) latest = receipt;
       if (!selected || receiptPriority(receipt) < receiptPriority(selected)) selected = receipt;
+    }
+    if (selected && latest && selected !== latest && receiptPriority(selected) <= priority.stopped) {
+      return [projectId, { ...selected, latest }];
     }
     return [projectId, selected];
   })) };
