@@ -97,9 +97,25 @@ function drawingRequest(requirement, status, missing, formats, accepted, byVersi
 const sheetMaterial = /(?:из лист|алюмини|металлическ|оцинкован|композит|кассет|ламел)/iu;
 const genericAttribute = /^(?:толщин\p{L}*|материал|размеры?|габариты)(?!\p{L})/iu;
 const numericLabel = /^(?:[\p{N}\s.,/×хx-]|мм)+$/iu;
+const referenceLabel = /^(?:(?:к|на|по|для|согласно|см\.?|смотри)\s+(?:узл|узел|детал|разрез|сечени|чертеж|схем|лист|позиц)\p{L}*(?!\p{L})|(?:узел|деталь|разрез|сечение|черт[её]ж|схема|лист|поз\.)\s+(?:№\s*)?[\p{L}.-]*\d)/iu;
+const unfinishedLabel = /(?:^|\s)(?:в|к|по|на|с|со|из|для|под|без|и|или)$|(?:…|\.\.\.)$/iu;
+const dimensionsInQuote = /(?:\d{1,5}\s*[xх×]\s*){2,3}\d{1,5}\s*мм(?!\p{L})/giu;
 const displaySubject = subject => clean(subject).replace(/^\d{1,3}[.)]\s+/u,'');
 const displayValue = item => item.target==='data.cladding/1'
   ? clean(item.value).replace(/^[-–—]\s+(?=\d)/u,'') : clean(item.value);
+const materialSubject = item => displaySubject(item.subject).replace(/[,;:]+$/u,'').replace(/\s+толщин\p{L}*$/iu,'').trimEnd();
+
+function measurementKey(value) {
+  const compact = fold(value).replace(/\s/gu,'').replace(/[xх]/gu,'×').replaceAll(',','.');
+  const scalar = /^(?:[bбtт][:=\-–—])?(\d+(?:\.\d+)?)мм$/u.exec(compact);
+  return scalar ? Number(scalar[1]) + 'мм' : compact;
+}
+
+function completeMaterialSubject(item) {
+  const subject = materialSubject(item);
+  return Boolean(subject && !genericAttribute.test(subject) && !numericLabel.test(subject) &&
+    !referenceLabel.test(subject) && !unfinishedLabel.test(subject));
+}
 
 function otherDimension(item) {
   const units = /(?:\bh\s*[:=]|(?:высот|глубин|ширин|длин)\p{L}*\s*[:=]?)\s*(\d+(?:[,.]\d+)?\s*мм)(?!\p{L})/giu;
@@ -107,29 +123,57 @@ function otherDimension(item) {
   return [...item.quote.matchAll(units)].some(([,value])=>compact(value)===compact(displayValue(item)));
 }
 
+function recordedProduct(item, products) {
+  if (item.target==='facts/cladding-product') return item;
+  const subject = fold(materialSubject(item));
+  const thickness = measurementKey(displayValue(item));
+  const sizes = new Set([...item.quote.matchAll(dimensionsInQuote)].map(([value])=>measurementKey(value)));
+  const candidates = new Map();
+  for (const product of products) {
+    const size = measurementKey(product.value);
+    if (size.split('×').at(-1)!==thickness) continue;
+    const sameRow = product.source.versionId===item.source.versionId && product.source.anchor===item.source.anchor &&
+      (product.quote.includes(item.quote) || item.quote.includes(product.quote));
+    const name = fold(materialSubject(product));
+    // Across originals, require agreement on the whole recorded size and an unambiguous name.
+    if (sameRow || sizes.has(size) && (name===subject || name.startsWith(subject+' ')))
+      candidates.set(JSON.stringify([name,size]),product);
+  }
+  return candidates.size===1 ? candidates.values().next().value : undefined;
+}
+
 function claddingRequest(matches, extra, byVersion) {
-  const products = extra.filter(item=>item.target==='facts/cladding-product');
-  const thickness = matches.filter(item=>item.target==='data.cladding/1' && item.value &&
-    !genericAttribute.test(displaySubject(item.subject)) && !numericLabel.test(displaySubject(item.subject)) && !otherDimension(item) &&
-    !products.some(product=>product.source.versionId===item.source.versionId &&
-      product.source.anchor===item.source.anchor && (product.quote.includes(item.quote) || item.quote.includes(product.quote)) &&
-      fold(product.value).includes(fold(displayValue(item)))));
+  const products = extra.filter(item=>item.target==='facts/cladding-product' && completeMaterialSubject(item));
+  const thickness = matches.filter(item=>item.target==='data.cladding/1' && item.value && !otherDimension(item));
   const method = matches.filter(item=>item.target==='data.cladding/3' && item.value);
   const sizes = extra.filter(item=>item.target==='facts/cladding-stock' && item.value);
   const lacks = (items,subject)=>!items.some(item=>fold(item.subject)===fold(subject));
-  const sheetVariants = thickness.filter(item=>sheetMaterial.test(item.subject) ||
-    sheetMaterial.test(item.source.quote));
+  const sheetVariants = thickness.filter(item=>completeMaterialSubject(item) &&
+    (sheetMaterial.test(item.subject) || sheetMaterial.test(item.source.quote)));
   const open = [...thickness,...products].filter(({subject})=>lacks(method,subject));
   const missingStock = sheetVariants.filter(({subject})=>lacks(sizes,subject));
   if (!open.length && !missingStock.length) return;
   const sentences = [];
+  const related = [...missingStock];
   if (open.length) {
-    const labels = open.map(item=>displaySubject(item.subject) + ' (' + displayValue(item) + ')').sort();
-    const names = [...new Map(labels.map(label=>[fold(label),label])).values()].join(', ');
-    sentences.push('Просим подтвердить толщину и способ крепления для элементов «' + names + '» и приложить проектные узлы.');
+    const variants = new Map();
+    for (const item of open) {
+      const product = recordedProduct(item,products);
+      if (!product && !completeMaterialSubject(item)) continue;
+      const representative = product ?? item;
+      const subject = materialSubject(representative);
+      const value = displayValue(representative);
+      const key = JSON.stringify([fold(subject),measurementKey(value)]);
+      const label = subject + ' (' + value + ')';
+      if (!variants.has(key) || label < variants.get(key)) variants.set(key,label);
+      related.push(item,representative);
+    }
+    const names = [...variants.values()].sort().join(', ');
+    sentences.push('Просим подтвердить толщину и способ крепления ' +
+      (names ? 'для элементов «' + names + '»' : 'облицовки') + ' и приложить проектные узлы.');
   }
   if (missingStock.length) sentences.push('Для листовых элементов укажите формат исходных листов и уточните способ монтажа, например скрытые кассеты или монтаж листов на заклёпках, если применимо.');
-  const labels = sourcePaths([...open,...missingStock],byVersion);
+  const labels = sourcePaths(related,byVersion);
   if (labels.length) sentences.push('Сведения об этих элементах приведены в файлах ' + labels.join(', ') + '.');
   return sentences.join(' ');
 }
