@@ -21,7 +21,7 @@
     {@const title = sections[item] + (counts[item] ? ' · ' + counts[item] + ' ' + countLabels[item] : '')}
     <a href={link(item)} aria-current={item === current ? 'page' : undefined} aria-label={title} title={title} onclick={() => mobile = false}>
       <UiIcon name={item}/><span class="name">{sections[item]}</span>
-      {#if counts[item]}<span class="count" aria-hidden="true">{counts[item]}{#if item === 'completeness'} к проверке{/if}</span>{/if}
+      {#if counts[item]}<span class="count" aria-hidden="true">{item === 'completeness' ? counts[item] + ' к проверке' : counts[item]}</span>{/if}
     </a>
   {/if}
 {/snippet}
@@ -46,13 +46,14 @@
   a, button { display:flex; align-items:center; justify-content:start; gap:11px; min-height:42px; padding:8px 12px; border:0; border-radius:5px; color:inherit; text-decoration:none; font-size:.9rem; font-weight:500; background:transparent; }
   a:hover, button:hover { background:#263c54; color:white; }
   a[aria-current] { background:#324d6c; color:white; box-shadow:inset 3px 0 #a5caff; }
-  .count { margin-left:auto; padding:0 5px; min-width:20px; text-align:center; white-space:nowrap; color:#eaf3ff; background:#40566e; border-radius:3px; font-size:.77rem; }
+  nav a { display:grid; grid-template-columns:18px minmax(0,1fr); column-gap:11px; row-gap:3px; }
+  .count { grid-column:2; justify-self:start; padding:0 5px; min-width:20px; text-align:center; white-space:nowrap; color:#eaf3ff; background:#40566e; border-radius:3px; font-size:.77rem; }
   .rail-toggle { margin-top:16px; color:#c1cfdc; }
   .mobile-toggle { display:none; }
   @media(min-width:851px) {
     .collapsed { padding-inline:6px; }
     .collapsed .name,.collapsed .count { display:none; }
-    .collapsed a,.collapsed .rail-toggle { justify-content:center; padding-inline:0; }
+    .collapsed a,.collapsed .rail-toggle { display:flex; justify-content:center; padding-inline:0; }
   }
   @media(min-width:851px) and (max-width:1140px) { .rail-toggle { display:none; } }
   @media(max-width:850px) {
