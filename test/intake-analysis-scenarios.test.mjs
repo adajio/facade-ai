@@ -8,6 +8,8 @@ import { readSnapshot } from '../infra/local-terra/producer.mjs';
 import { cheaperInferenceScenario } from '../infra/local-terra/scenario-one-provider.mjs';
 import { recordPrimaryActivity } from '../infra/local-terra/activity.mjs';
 import { processScenarioOne, journalledScenarioCall } from '../infra/local-terra/scenario-one.mjs';
+import { checklistTargets, collectEvidence, evaluateChecklist } from '../infra/local-terra/scenario-one-rules.mjs';
+import { readExplicitNotes } from '../infra/local-terra/scenario-one-notes.mjs';
 
 test('Scenario 1 uses the exact CheaperInference model, JSON and ZDR', async () => {
   assert.equal(await cheaperInferenceScenario({}),null);
@@ -22,6 +24,64 @@ test('Scenario 1 uses the exact CheaperInference model, JSON and ZDR', async () 
   assert.deepEqual(await call({model:'gemini-3.5-flash-lite',instruction:'classify',content:'fixture',requestId:'test-request'}),{evidence:[]});
 });
 
+test('A1 keeps separate literal anchors for a value and its subject within an authored note', () => {
+  const target = {id:'test/0',alternatives:[{sourceRole:'drawing',mode:'value'}]};
+  const lines = [
+    {id:'a',text:'Фиброцементные панели',group:'note-1', position:0,versionId:'original',anchor:'page:1, line:2'},
+    {id:'b',text:'Толщина 8 мм',group:'note-1',position:1,versionId:'original',anchor:'page:1, line:3'},
+    {id:'c',text:'Ламели',group:'note-2',position:2,versionId:'original',anchor:'page:1, line:4'},
+  ];
+  const entry = {target:'test/0',role:'drawing',line:'b',quote:'Толщина 8 мм',subject:'Фиброцементные панели',subjectLine:'a',value:'8 мм'};
+  const validated = collectEvidence([target],lines,{evidence:[entry]},'value');
+  assert.equal(validated.rejected,false);
+  assert.equal(validated.evidence[0].source.anchor,lines[1].anchor);
+  assert.equal(collectEvidence([target],[lines[0],{...lines[1],note:1}],{evidence:[entry]},'value').rejected,true);
+  assert.deepEqual(validated.evidence[0].contextSource.quote,'Фиброцементные панели');
+  assert.deepEqual(collectEvidence([target],lines,{evidence:[{...entry,subjectLine:'c',subject:'Ламели'}]},'value'),
+    {evidence:[],rejected:true});
+  assert.deepEqual(collectEvidence([target],[lines[0],{...lines[1],versionId:'other'}],{evidence:[entry]},'value'),
+    {evidence:[],rejected:true});
+});
+
+test('A1 drafts grounded format and installation requests even with remaining coverage limits', async () => {
+  const {requirements} = JSON.parse(await readFile('infra/catalogs/intake-stage-1.json','utf8'));
+  const targets = checklistTargets(requirements);
+  const fixture = [
+    ['note-a','Входные обрамления выполняются из'],
+    ['note-a','композитных листов толщиной 4 мм с покрытием'],
+    ['note-b','Размеры фиброцементных панелей'],
+    ['note-b','800х1200 мм'],
+    ['note-b','Толщина панели 8 мм'],
+    ['note-c','Наружные стены выполнять из ячеистобетонных блоков D700'],
+    ['note-c','2. Перегородки выполнять из ячеистобетонных блоков'],
+    ['note-c','марка D400'],
+    ['note-b','3. Детали обрамления фиброцементных панелей'],
+    ['note-b','толщиной 2 мм'],
+    ['note-e','Комплект 110-КЖ упомянут в составе проекта'],
+  ].map(([group,text],position)=>({id:String(position),group,text,position,versionId:'pdf',originalSha256:'a'.repeat(64),anchor:'line:'+position}));
+  const found = readExplicitNotes(fixture,targets,requirements);
+  assert.deepEqual(found.map(({target,value})=>[target,value]),[
+    ['data.cladding/1','4 мм'],['facts/cladding-panel','800х1200 мм'],['data.cladding/1','8 мм'],['facts/doc.concrete','D700'],
+    ['data.cladding/1','2 мм'],
+  ]);
+  const reference = collectEvidence(targets,fixture,{evidence:[{target:'doc.concrete/0',line:'10',
+    quote:'110-КЖ упомянут в составе проекта',role:'drawing',reference:true}]},'presence').evidence;
+  const files = [{versionId:'pdf',format:'pdf'},{versionId:'dwg',format:'dwg'}];
+  const draft = evaluateChecklist(requirements,[...found,...reference],files,false,{inventoryComplete:true});
+  const row = key => draft.rows.find(item=>item.key===key);
+  const text = key => draft.requests.find(item=>item.key===key)?.text;
+  assert.equal(row('doc.floor_plans').status,'unassessed');
+  assert.equal(row('doc.concrete').status,'partial');
+  assert.equal(row('doc.revit').status,'not_found');
+  assert.equal(row('doc.anchor_tests').status,'unassessed');
+  assert.match(text('doc.floor_plans'),/сверить.+DWG/);
+  assert.match(text('doc.concrete'),/КЖ.+DWG/);
+  assert.match(text('data.cladding'),/Входные обрамления \(4 мм\).+исходных листов/);
+  assert.match(text('doc.anchor_tests'),/D700.+на вырыв.+противопожарного/);
+  assert.doesNotMatch(text('doc.anchor_tests'),/D400/);
+  assert.equal(evaluateChecklist(requirements,[],files,false).rows.find(row=>row.key==='doc.revit').status,'unassessed');
+});
+
 const url = process.env.SCENARIO_TEST_DATABASE_URL;
 test('sealed Scenario 1 receipt publishes from OCR, classification and facts, preserves supplements and prevents paid replay', {skip:!url}, async () => {
   const parsed = new URL(url);
@@ -34,9 +94,8 @@ test('sealed Scenario 1 receipt publishes from OCR, classification and facts, pr
   const previousEnabled = process.env.FACADE_SCENARIO_ONE_ENABLED;
   try {
     const migration = '43_receipt_analysis_scenario.sql';
-    for (const name of (await readdir('db/migrations')).filter(name => name.endsWith('.sql') && !name.startsWith('01_') && name < migration).sort()) {
-      await db.query(await readFile('db/migrations/'+name,'utf8'));
-    }
+    const migrations = (await readdir('db/migrations')).filter(name=>name.endsWith('.sql') && !name.startsWith('01_')).sort();
+    for (const name of migrations.filter(name=>name<migration)) await db.query(await readFile('db/migrations/'+name,'utf8'));
     const { transaction } = await import('../dist/src/modules/gateway/types.js');
     const { lockIntakeProject } = await import('../dist/src/modules/intake/gate.js');
     const { createReceipt, getInventory } = await import('../dist/src/modules/intake/receipts.js');
@@ -54,7 +113,7 @@ test('sealed Scenario 1 receipt publishes from OCR, classification and facts, pr
       [catalog,org,JSON.stringify(requirements),user]);
     const oldProject = randomUUID();
     await db.query("INSERT INTO projects(id,organization_id,name,catalog_version_id,project_stage) VALUES($1,$2,'Существующий объект',$3,'Стадия 1')",[oldProject,org,catalog]);
-    await db.query(await readFile('db/migrations/'+migration,'utf8'));
+    for (const name of migrations.filter(name=>name>=migration)) await db.query(await readFile('db/migrations/'+name,'utf8'));
     await db.query("INSERT INTO projects(id,organization_id,name,catalog_version_id,project_stage) VALUES($1,$2,'Учебный объект',$3,'Стадия 1')",[project,org,catalog]);
     process.env.FACADE_SCENARIO_ONE_ENABLED = '1';
     const create = options => transaction(db,tx=>createReceipt(tx,{projectId:project,createdBy:user,source:'upload',...options}));

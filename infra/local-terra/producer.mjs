@@ -500,7 +500,10 @@ export async function readSnapshot(db, receiptId, {scenarioOne = false} = {}) {
       return {projectId:r.project_id,receiptId:r.id,preparationId:r.preparation_id,catalogVersionId:r.catalog_version_id,
         stage:r.project_stage,objectName:r.object_name,requirements:r.requirements,
         inventory:inventory.map(({versionId,originalSha256})=>({versionId,originalSha256})),files,indexCoverage,indexCursor,
-        unread,baseReview,replacedVersions:replacements.map(row=>row.id)};
+        unread,baseReview,replacedVersions:replacements.map(row=>row.id),
+        inventoryComplete: !(r.manifest.restrictions ?? []).length &&
+          !r.manifest.items.some(item => item.kind==='import_entry' ||
+            item.kind==='document' && (!item.format || ['unknown','application/octet-stream'].includes(item.format)))};
     }
     const {lines,totalLines,retrieval} = await readEvidence(client,r.project_id,
       indexCursor.filter(cursor=>indexed.has(cursor.versionId)),r.requirements,files);

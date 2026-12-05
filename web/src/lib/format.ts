@@ -29,6 +29,7 @@ const labels: Record<string, string> = {
   docx_graphics_unmapped: 'Текст Word доступен. Часть встроенной графики требует отдельной проверки',
   docx_inline_content_partial: 'Текст Word доступен. Часть встроенных элементов требует отдельной проверки',
   docx_invalid_or_unreadable: 'Не удалось открыть структуру документа Word',
+  archive_resource_fork: 'Служебный файл архива macOS',
   office_owner_file: 'Служебный файл открытого документа Word',
   windows_folder_settings: 'Настройки папки Windows',
   cad_drawing_lock: 'Служебный файл открытого чертежа AutoCAD',
