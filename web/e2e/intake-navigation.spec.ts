@@ -41,6 +41,7 @@ for (const { mode, name } of [
     for (const entry of [project, other]) {
       const root = '/api/projects/' + entry.id;
       if (path === root) return route.fulfill({ json: entry });
+      if (path === root + '/processing-status') return route.fulfill({ json: { projectId: entry.id, receipts: [] } });
       if (path === root + '/snapshot') return route.fulfill({ json: position });
       if (path === root + '/events') return route.fulfill({ json: { events: [], cursor: '0', head: position, hasMore: false } });
     }
@@ -121,6 +122,9 @@ for (const { mode, name } of [
   const finalizeRequest = page.waitForRequest('**/api/uploads/upload/complete');
   try {
     await page.getByRole('link', { name: 'Обзор', exact: true }).click();
+    const process = page.getByRole('region',{name:'Обработка комплектов'});
+    await expect(process).toContainText('Идёт загрузка');
+    await expect(process).toContainText('synthetic.zip');
     await page.getByRole('navigation', { name: 'Разделы проекта' }).getByRole('link', { name: 'Поступления' }).click();
     await expect(status.getByRole('progressbar')).toHaveAttribute('value', '8');
     await status.getByRole('link', { name: 'Открыть опись передачи' }).click();

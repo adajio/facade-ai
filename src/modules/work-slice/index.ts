@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { authorize, readSession, touchSession, uuid } from '../access/auth.js';
 import { transaction } from '../access/commands.js';
 import { AccessError, invalid, sendAccessError, unavailable } from '../access/errors.js';
+import { receiptProcesses } from './processing.js';
 import { getInventory } from '../intake/receipts.js';
 import { inProjectionSnapshot } from '../supplements/events.js';
 import { optionalIdentifier, pageLimit } from '../supplements/inputs.js';
@@ -18,6 +19,17 @@ export async function register(app: FastifyInstance) {
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AccessError) return sendAccessError(error, request, reply);
     throw error;
+  });
+
+  app.get<{ Params: { projectId: string } }>('/api/projects/:projectId/processing-status', async (request) => {
+    const projectId = uuid(request.params.projectId);
+    return transaction(db, async (tx) => {
+      const session = await readSession(tx, request);
+      await authorize(tx, session, { action: 'project:read', projectId });
+      const result = await receiptProcesses(tx, projectId);
+      await touchSession(tx, session);
+      return result;
+    });
   });
 
   app.get<Current>(base + '/current', async (request) => {

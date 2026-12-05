@@ -11,8 +11,8 @@
   import WorkProgress from '../lib/WorkProgress.svelte';
   import TerraReadingProgress, { type TerraReading } from '../lib/TerraReadingProgress.svelte';
 
-  let { api, context, projection, open, renew }: {
-    api: Api; context: WorkspaceProps; projection?: Projection; open: OpenEvidence; renew: () => void;
+  let { api, context, projection, open, renew, confirmedStop }: {
+    confirmedStop?: string; api: Api; context: WorkspaceProps; projection?: Projection; open: OpenEvidence; renew: () => void;
   } = $props();
   const facadeMode = $derived(context.project.intakeMode && !context.scopeId && !context.project.scopeId);
   const projectId = $derived(context.project.id);
@@ -118,7 +118,7 @@
 </script>
 
 {#if workSlice && facadeMode && terra?.enabled}
-  <TerraReadingProgress {api} contextId={context.params.get('context')} refreshKey={context.refreshKey} data={terra} slice={workSlice} updatedAt={terraUpdated} error={terraError} canEdit={context.canEdit}>
+  <TerraReadingProgress {confirmedStop} {api} contextId={context.params.get('context')} refreshKey={context.refreshKey} data={terra} slice={workSlice} updatedAt={terraUpdated} error={terraError} canEdit={context.canEdit}>
     {#snippet documents()}{#if terra?.receipt}<PackagePreparation {api} projectId={context.project.id} receiptId={terra.receipt.receiptId} refreshKey={context.refreshKey} compact />{/if}{/snippet}
   </TerraReadingProgress>
   {#if terra.receipt}

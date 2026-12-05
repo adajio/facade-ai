@@ -569,3 +569,35 @@ test('Новый проект предлагает Сценарий 1 с воз�
   await expect(select).toHaveValue('2');
   await expect(page.getByLabel('Досылка к разбору')).toHaveCount(0);
 });
+
+test('Обработка комплекта видна между разделами, после остановки и восстановления связи', async ({page}) => {
+  await fixture(page,true);
+  let state = 'running', offline = false, requests = 0;
+  await page.route('**/processing-status', route => {
+    requests++;
+    if (offline) return route.fulfill({status:503,json:{code:'unavailable'}});
+    return route.fulfill({json:{projectId,receipts:[{receiptId,number:17,steps:[
+      {stage:'upload',state:'done',done:2,total:2,changedAt:null,reason:null},
+      {stage:'archive',state:'done',done:1,total:1,changedAt:null,reason:null},
+      {stage:'index',state:'done',done:2,total:2,changedAt:null,reason:null},
+      {stage:'reading',state,done:state==='done'?4:2,total:4,changedAt:null,reason:state==='done'?'published':null},
+    ]}]}}); });
+  await page.goto('/projects/'+projectId+'/overview');
+  const strip=page.getByRole('region',{name:'Обработка комплектов'});
+  await expect(strip).toContainText('Идёт распознавание');
+  await strip.getByRole('button',{name:'Этапы обработки'}).click();
+  await expect(strip.getByText('Распаковка',{exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'Письма',exact:true}).click();
+  await expect(strip).toContainText('Идёт распознавание');
+  state='stopped';
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await expect(strip).toContainText('Распознавание приостановлено');
+  await expect(strip.getByRole('link',{name:'Открыть поступление №17'})).toHaveAttribute('href',new RegExp(receiptId));
+  offline=true;
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await expect(strip).toContainText('Статус не обновлён');
+  offline=false;state='done';
+  await strip.getByRole('button',{name:'Обновить статус'}).click();
+  await expect(strip).toContainText('Результат готов');
+  expect(requests).toBeGreaterThanOrEqual(4);
+});

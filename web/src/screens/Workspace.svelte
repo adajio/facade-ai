@@ -11,6 +11,7 @@
   import DualEvidenceViewer from '../lib/DualEvidenceViewer.svelte';
   import UiIcon from '../lib/UiIcon.svelte';
   import { projectStageLabel } from '../lib/project-stages';
+  import ProcessingStrip from '../lib/ProcessingStrip.svelte';
   import NavRail from '../lib/NavRail.svelte';
   import SplitHandle from '../lib/SplitHandle.svelte';
   import { copy } from '../lib/copy';
@@ -57,6 +58,7 @@
   let synchronizedAt = $state<number>();
   let subscriptionError = $state('');
   let refreshKey = $state(0);
+  let confirmedStop = $state<string>();
   let refs = $state<Citation[]>([]);
   let comparison = $state<{ actions?: EvidenceActions }>();
   let selected = $state(0);
@@ -436,6 +438,9 @@
         <button type="button" onclick={() => scopeForm = !scopeForm}>Добавить область</button>
       {/if}
     </div>
+    {#if !masked && !project.scopeId && !missingScope && !isolatedSection}
+      {#key project.id}<ProcessingStrip {api} {projectId} {scopeId} {refreshKey} bind:confirmedStop />{/key}
+    {/if}
     {#if section !== 'members'}
       {#if scopeForm}
         <form class="card" onsubmit={addScope}>
@@ -466,7 +471,7 @@
             <Notice message="Указанная область недоступна. Выберите доступную область или вернитесь к проекту." />
             <a href={scopedUrl(project.id, 'overview', {})}>К обзору проекта</a>
           {:else if section === 'overview'}
-            <Overview {api} {context} {projection} {renew} open={openEvidence} />
+            <Overview {confirmedStop} {api} {context} {projection} {renew} open={openEvidence} />
           {:else if section === 'receipts'}
             <Receipts {api} {context} {projection} {renew} open={openEvidence} />
           {:else if section === 'completeness' && showPreliminary && route.params.get('packageReview')}

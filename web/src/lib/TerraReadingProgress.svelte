@@ -26,7 +26,7 @@
   import { readingStopMessages, readingStopReason } from './reading-stop';
   import { scopedUrl } from './workspace';
   import type { WorkSlice } from './work-slice';
-  let { data, slice, updatedAt, error, canEdit, api, contextId, refreshKey, documents }: { documents?: Snippet; api: Api; contextId: string | null; refreshKey: number; data: TerraReading; slice: WorkSlice; updatedAt?: number; error: string; canEdit: boolean } = $props();
+  let { data, slice, updatedAt, error, canEdit, api, contextId, refreshKey, documents, confirmedStop }: { confirmedStop?: string; documents?: Snippet; api: Api; contextId: string | null; refreshKey: number; data: TerraReading; slice: WorkSlice; updatedAt?: number; error: string; canEdit: boolean } = $props();
   const receipt = $derived(data.receipt);
   const progress = $derived(data.progress);
   const report = $derived(data.report);
@@ -76,7 +76,7 @@
     {/if}
   </section>
 </div>
-{#if stopReason}
+{#if stopReason && confirmedStop !== receipt?.receiptId+'/'+stopReason}
   <p class="reading-note" role="status" data-reading-stop><strong>Чтение остановлено.</strong> <span>{readingStopMessages[stopReason]}</span></p>
 {:else if receipt?.primaryRequest?.status === 'unknown'}
   <p class="reading-note" role="status">Ответ системы чтения пока не подтверждён. Сохранённые основания доступны в требованиях.</p>

@@ -5,6 +5,7 @@ import type { UploadProgress } from './intake';
 
 export type TransferStatus = {
   running: boolean;
+  updatedAt: number;
   receiptId?: string;
   file?: string;
   progress?: Parameters<UploadProgress>[0];
@@ -22,13 +23,13 @@ export class IntakeTransfers {
     if (this.running.has(project)) return;
     const controller = new AbortController();
     this.running.set(project, controller);
-    this.status.set(project, { running: true, receiptId });
+    this.status.set(project, { running: true, receiptId, updatedAt: Date.now() });
 
     const isCurrent = () => this.running.get(project) === controller;
     const update = (change: Partial<TransferStatus>) => {
       const previous = this.status.get(project);
       if (isCurrent() && previous) {
-        this.status.set(project, { ...previous, ...change });
+        this.status.set(project, { ...previous, ...change, updatedAt: Date.now() });
       }
     };
 
