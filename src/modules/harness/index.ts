@@ -253,7 +253,6 @@ export async function startWorker(context: WorkerContext, test?: ManagedTestOpti
     const inquiry = createRuntimeInquiryPorts(db, service, storage.objects);
     const localReads=[
       ()=>dispatchNext(db,gateway,service.map,profile,publish.onSeal,packageProjects),
-      ()=>indexNextProjectMemory(db,base,signal),
       ...(packageEnabled?[
         packagePreparationSweep(db,service),
         ()=>scanPackageStructure(db,service),
@@ -285,7 +284,12 @@ export async function startWorker(context: WorkerContext, test?: ManagedTestOpti
     }));
     lanes.push(
       poll('intake finalization', () => processNextIntakeFinalization(db, storage)),
-      poll('local reader and index',async()=>{
+      poll('project memory index', async () => {
+        await indexNextProjectMemory(db, base, signal);
+        // Give other reader lanes a chance to acquire the shared slot after a batch.
+        return false;
+      }),
+      poll('local reader',async()=>{
         for(let index=0;index<localReads.length;index++) {
           const run=localReads[nextLocal];
           nextLocal=(nextLocal+1)%localReads.length;

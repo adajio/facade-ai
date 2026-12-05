@@ -379,9 +379,27 @@ test('accepted and restored originals materialize with isolated reads, progress,
   assert.deepEqual((await find('Race fixture', { versionIds: [lateOld.versionId] })).hits.map(({ versionId }) => versionId),
     [lateOld.versionId]);
 
-  const xlsx = await accepted('schedule.xlsx', await nativeFixture('schedule.xlsx'), { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const pdf = await accepted('mixed.pdf', await nativeFixture('mixed-raster.pdf'), { mime: 'application/pdf' });
   const mixedStarted = performance.now();
+  const pdfCursor = async () => (await db.query(`SELECT total,next_ordinal,last_error
+    FROM project_memory_versions WHERE version_id=$1`, [pdf.versionId])).rows[0];
+  assert.equal(await indexNextProjectMemory(db, reader), true);
+  assert.deepEqual(await pdfCursor(), { total: 3, next_ordinal: 0, last_error: null });
+  const readsBeforePdf = objectReads.get(pdf.objectKey);
+  interruptAt = artifactWrites + 2;
+  assert.equal(await indexNextProjectMemory(db, reader), true);
+  assert.deepEqual(await pdfCursor(), { total: 3, next_ordinal: 1, last_error: 'reader_artifact_write_failed' });
+  assert.equal(objectReads.get(pdf.objectKey) - readsBeforePdf, 1);
+  interruptAt = 0;
+  await db.query('UPDATE project_memory_versions SET retry_at=clock_timestamp() WHERE version_id=$1', [pdf.versionId]);
+  assert.equal(await indexNextProjectMemory(db, reader), true);
+  assert.deepEqual(await pdfCursor(), { total: 3, next_ordinal: 3, last_error: null });
+  assert.equal(objectReads.get(pdf.objectKey) - readsBeforePdf, 2);
+  const { rows: indexedPages } = await db.query(`SELECT unit_id,address->'locator'->>'page' AS page
+    FROM project_memory_blocks WHERE version_id=$1 ORDER BY ordinal`, [pdf.versionId]);
+  assert.deepEqual(indexedPages, ['1', '2', '3'].map(page => ({ unit_id: page, page })));
+
+  const xlsx = await accepted('schedule.xlsx', await nativeFixture('schedule.xlsx'), { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   await drain();
   const mixedIndexMs = performance.now() - mixedStarted;
   const searchStarted = performance.now();
