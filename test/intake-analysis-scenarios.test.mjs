@@ -135,6 +135,61 @@ test('A1 preserves drawing captions and addresses an open mounting question alon
   assert.doesNotMatch(withCoverage.requests.find(row=>row.key==='data.cladding').text,/расхождение/);
 });
 
+test('A1 preserves literal material names and drawing references when model evidence changes order or omits them', async () => {
+  const catalog = JSON.parse(await readFile('infra/catalogs/intake-stage-1.json','utf8'));
+  const requirements = catalog.requirements.filter(item=>['data.cladding','doc.architecture_details'].includes(item.key));
+  const targets = checklistTargets(requirements);
+  const files = [
+    {versionId:'facade',path:'01-Facades.dwg',format:'dwg'},
+    {versionId:'detail',path:'02-Details.dwg',format:'dwg'},
+    {versionId:'schedule',path:'03-Panel-schedule.dwg',format:'dwg'},
+  ];
+  const line = (id,versionId,text,cadSpace) => ({id,text,cadSpace,versionId,anchor:'line:'+id,
+    originalSha256:createHash('sha256').update(versionId).digest('hex')});
+  const product = line('p','facade','Система облицовки\nКлинкерная плитка Vega V-4, 250х68х18 мм\nДекоративный камень Granit R7 210×95×42 мм','Фасады 1-3');
+  const detail = line('d','detail','Узел 5.','Примыкания');
+  const reference = line('r','schedule','{\\C256;2. Детали и узлы примыкания обрамлений выполняются по технологии производителя.}','Схема облицовки');
+  const incidental = line('i','schedule','Клинкерная плитка для пола 200х100х9 мм','План полов');
+  const deterministic = files.flatMap(file=>explicitNotes.readDrawingCaptions(
+    [product,detail,reference,incidental].filter(item=>item.versionId===file.versionId),targets,file.format));
+  const plinth = line('h','facade','Плинтус из керамогранита h=80 мм','Фасады 1-3');
+  const model = collectEvidence(targets,[product,plinth],{evidence:[
+    {target:'data.cladding/1',role:'drawing',line:'p',
+      subject:'V-4, 250х68х18 мм',value:'18 мм',quote:'Клинкерная плитка Vega V-4, 250х68х18 мм'},
+    {target:'data.cladding/1',role:'drawing',line:'h',
+      subject:'Плинтус из керамогранита',value:'80 мм',quote:plinth.text},
+  ]},'value').evidence;
+  const request = (result,key) => result.requests.find(item=>item.key===key)?.text ?? '';
+  const result = evaluateChecklist(requirements,[...model,...deterministic],files,false);
+  const withoutModel = evaluateChecklist(requirements,deterministic.toReversed(),files.toReversed(),false);
+  for (const current of [result,withoutModel]) {
+    const materials = request(current,'data.cladding');
+    assert.match(materials,/Клинкерная плитка Vega V-4 \(250х68х18 мм\)/);
+    assert.match(materials,/Декоративный камень Granit R7 \(210×95×42 мм\)/);
+    assert.match(materials,/01-Facades\.dwg/);
+    assert.doesNotMatch(materials,/для пола|V-4, 250х68х18 мм \(18 мм\)|Плинтус/);
+    const details = request(current,'doc.architecture_details');
+    assert.match(details,/02-Details\.dwg/);
+    assert.match(details,/Указания.+03-Panel-schedule\.dwg/);
+    assert.equal(current.rows.find(row=>row.key==='doc.architecture_details').status,'partial');
+  }
+  assert.deepEqual(result.requests,withoutModel.requests);
+});
+
+test('A1 keeps all grounded drawing sources in a stable order with distinct reference wording', () => {
+  const requirement = {key:'doc.architecture_details',part:'Узлы АР',formats:['dwg'],
+    evidenceRule:{allOf:[{anyOf:[{mode:'presence',sourceRole:'drawing'}]}]}};
+  const files = Array.from({length:8},(_,index)=>({versionId:String(index),path:'Лист '+index+'.dwg',format:index===7?'pdf':'dwg'}));
+  files[7].path='Альбом.pdf';
+  const evidence = files.map(({versionId},index)=>({target:'doc.architecture_details/0',role:'drawing',
+    source:{versionId,anchor:'line:1',quote:'Узел А'},...(index===7&&{reference:true})}));
+  const evaluate = (sources, inventory)=>evaluateChecklist([requirement],sources,inventory,false).requests[0].text;
+  const text = evaluate(evidence,files);
+  assert.equal(text,evaluate(evidence.toReversed(),files.toReversed()));
+  for (const file of files.slice(0,-1)) assert.ok(text.includes(file.path));
+  assert.match(text,/Указания по позиции есть в файлах Альбом\.pdf\./);
+});
+
 const url = process.env.SCENARIO_TEST_DATABASE_URL;
 test('sealed Scenario 1 receipt publishes from OCR, classification and facts, preserves supplements and prevents paid replay', {skip:!url}, async () => {
   const parsed = new URL(url);
