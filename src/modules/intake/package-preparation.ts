@@ -133,10 +133,18 @@ async function evaluate(tx: PoolClient, input: PreparationInput) {
     const { occurrenceId, documentId, versionId, label } = related;
     return { reason: 'signature_pdf_duplicate', relatedPdf: { occurrenceId, documentId, versionId, label } };
   }
+  function archiveResourceFork(row: Occurrence) {
+    const parent = row.parentId && byId.get(row.parentId);
+    const path = row.label.split('/');
+    return parent && archiveFormat(parent.label, parent.media) &&
+      path.includes('__MACOSX') && (path.at(-1)?.startsWith('._') || path.at(-1) === '.DS_Store') &&
+      row.fingerprint && row.requested === expectedReaderVersions[row.versionId] && !usefulUnits(row.units).length;
+  }
   const items: PreparationItem[] = rows.map((row) => {
     const base: PreparationItem = { occurrenceId: row.occurrenceId, documentId: row.documentId, versionId: row.versionId,
       label: row.label, originalId: row.originalId, originalSha256: row.sha256, state: 'waiting', reason: null,
       kind: 'document', derivativeAvailable: false };
+    if (archiveResourceFork(row)) return { ...base, kind: 'technical', state: 'excluded', reason: 'archive_resource_fork' };
     if (officeOwnerFile(row)) return { ...base, kind: 'technical', state: 'excluded', reason: 'office_owner_file' };
     if (insideOffice(row)) return { ...base, kind: 'technical', state: 'excluded', reason: 'office_internal_part' };
     if (!office(row.label, row.media, row.refusal || !row.readerVersion || !usefulUnits(row.units).length || row.readerOriginalSha !== row.sha256 ? null : row.format) && archiveFormat(row.label, row.media))

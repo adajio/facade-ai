@@ -5,9 +5,12 @@ import test from 'node:test';
 import pg from 'pg';
 import Fastify from 'fastify';
 import { readSnapshot } from '../infra/local-terra/producer.mjs';
-import { cheaperInferenceScenario } from '../infra/local-terra/scenario-one-provider.mjs';
+import { cheaperInferenceScenario, digest } from '../infra/local-terra/scenario-one-provider.mjs';
 import { recordPrimaryActivity } from '../infra/local-terra/activity.mjs';
 import { processScenarioOne, journalledScenarioCall } from '../infra/local-terra/scenario-one.mjs';
+import { checklistTargets, collectEvidence, evaluateChecklist } from '../infra/local-terra/scenario-one-rules.mjs';
+import * as explicitNotes from '../infra/local-terra/scenario-one-notes.mjs';
+const {readExplicitNotes} = explicitNotes;
 
 test('Scenario 1 uses the exact CheaperInference model, JSON and ZDR', async () => {
   assert.equal(await cheaperInferenceScenario({}),null);
@@ -22,6 +25,116 @@ test('Scenario 1 uses the exact CheaperInference model, JSON and ZDR', async () 
   assert.deepEqual(await call({model:'gemini-3.5-flash-lite',instruction:'classify',content:'fixture',requestId:'test-request'}),{evidence:[]});
 });
 
+test('A1 distinguishes an exhausted output budget from an invalid JSON answer and reports provider counters', async () => {
+  const replies = [
+    {finish_reason:'length',message:{content:'{"evidence":['}},
+    {finish_reason:'stop',message:{content:'{"evidence":['}},
+    {finish_reason:'content_filter',message:{content:null}},
+    {finish_reason:'stop',message:{content:'{"evidence":[]}'}},
+  ];
+  const call = await cheaperInferenceScenario({FACADE_SCENARIO_ONE_ENABLED:'1',CHEAPER_INFERENCE_API_KEY:'synthetic-key'},async (_,init) => {
+    const wire = JSON.parse(init.body);
+    assert.equal(wire.max_tokens,4096);
+    assert.equal(wire.zdr,true);
+    return Response.json({model:'gemini-3.8-flash',choices:[replies.shift()],
+      usage:{prompt_tokens:12000,completion_tokens:4089,completion_tokens_details:{reasoning_tokens:3930}}});
+  });
+  const request = {model:'gemini-3.8-flash',instruction:'extract',content:'fixture'};
+  const issues = [];
+  const telemetry = [];
+  const context = {...request,onDiagnostic:code=>issues.push(code),onTelemetry:info=>telemetry.push(info)};
+  assert.equal(await call(context),null);
+  assert.equal(await call(context),null);
+  assert.equal(await call(context),null);
+  assert.deepEqual(await call(context),{evidence:[]});
+  assert.deepEqual(issues,['provider_output_limit','provider_answer_invalid_json','provider_answer_refused']);
+  assert.deepEqual(telemetry[0],{inputTokens:12000,outputTokens:4089,reasoningTokens:3930,outputTokenLimit:4096});
+});
+
+test('A1 keeps separate literal anchors for a value and its subject within an authored note', () => {
+  const target = {id:'test/0',alternatives:[{sourceRole:'drawing',mode:'value'}]};
+  const lines = [
+    {id:'a',text:'Фиброцементные панели',group:'note-1', position:0,versionId:'original',anchor:'page:1, line:2'},
+    {id:'b',text:'Толщина 8 мм',group:'note-1',position:1,versionId:'original',anchor:'page:1, line:3'},
+    {id:'c',text:'Ламели',group:'note-2',position:2,versionId:'original',anchor:'page:1, line:4'},
+  ];
+  const entry = {target:'test/0',role:'drawing',line:'b',quote:'Толщина 8 мм',subject:'Фиброцементные панели',subjectLine:'a',value:'8 мм'};
+  const validated = collectEvidence([target],lines,{evidence:[entry]},'value');
+  assert.equal(validated.rejected,false);
+  assert.equal(validated.evidence[0].source.anchor,lines[1].anchor);
+  assert.equal(collectEvidence([target],[lines[0],{...lines[1],note:1}],{evidence:[entry]},'value').rejected,true);
+  assert.deepEqual(validated.evidence[0].contextSource.quote,'Фиброцементные панели');
+  assert.deepEqual(collectEvidence([target],lines,{evidence:[{...entry,subjectLine:'c',subject:'Ламели'}]},'value'),
+    {evidence:[],rejected:true});
+  assert.deepEqual(collectEvidence([target],[lines[0],{...lines[1],versionId:'other'}],{evidence:[entry]},'value'),
+    {evidence:[],rejected:true});
+});
+
+test('A1 drafts grounded format and installation requests even with remaining coverage limits', async () => {
+  const {requirements} = JSON.parse(await readFile('infra/catalogs/intake-stage-1.json','utf8'));
+  const targets = checklistTargets(requirements);
+  const fixture = [
+    ['note-a','Входные обрамления выполняются из'],
+    ['note-a','композитных листов толщиной 4 мм с покрытием'],
+    ['note-b','Размеры фиброцементных панелей'],
+    ['note-b','800х1200 мм'],
+    ['note-b','Толщина панели 8 мм'],
+    ['note-c','Наружные стены выполнять из ячеистобетонных блоков D700'],
+    ['note-c','2. Перегородки выполнять из ячеистобетонных блоков'],
+    ['note-c','марка D400'],
+    ['note-b','3. Детали обрамления фиброцементных панелей'],
+    ['note-b','толщиной 2 мм'],
+    ['note-e','Комплект 110-КЖ упомянут в составе проекта'],
+  ].map(([group,text],position)=>({id:String(position),group,text,position,versionId:'pdf',originalSha256:'a'.repeat(64),anchor:'line:'+position}));
+  const found = readExplicitNotes(fixture,targets,requirements);
+  assert.deepEqual(found.map(({target,value})=>[target,value]),[
+    ['data.cladding/1','4 мм'],['facts/cladding-panel','800х1200 мм'],['data.cladding/1','8 мм'],['facts/doc.concrete','D700'],
+    ['data.cladding/1','2 мм'],
+  ]);
+  const reference = collectEvidence(targets,fixture,{evidence:[{target:'doc.concrete/0',line:'10',
+    quote:'110-КЖ упомянут в составе проекта',role:'drawing',reference:true}]},'presence').evidence;
+  const files = [{versionId:'pdf',format:'pdf'},{versionId:'dwg',format:'dwg'}];
+  const draft = evaluateChecklist(requirements,[...found,...reference],files,false,{inventoryComplete:true});
+  const row = key => draft.rows.find(item=>item.key===key);
+  const text = key => draft.requests.find(item=>item.key===key)?.text;
+  assert.equal(row('doc.floor_plans').status,'unassessed');
+  assert.equal(row('doc.concrete').status,'partial');
+  assert.equal(row('doc.revit').status,'not_found');
+  assert.equal(row('doc.anchor_tests').status,'unassessed');
+  assert.match(text('doc.floor_plans'),/сверить.+DWG/);
+  assert.match(text('doc.concrete'),/КЖ.+DWG/);
+  assert.match(text('data.cladding'),/Входные обрамления \(4 мм\).+исходных листов/);
+  assert.match(text('doc.anchor_tests'),/D700.+на вырыв.+противопожарного/);
+  assert.doesNotMatch(text('doc.anchor_tests'),/D400/);
+  assert.equal(evaluateChecklist(requirements,[],files,false).rows.find(row=>row.key==='doc.revit').status,'unassessed');
+});
+
+test('A1 preserves drawing captions and addresses an open mounting question alongside a thickness conflict', async () => {
+  const {requirements} = JSON.parse(await readFile('infra/catalogs/intake-stage-1.json','utf8'));
+  const targets = checklistTargets(requirements);
+  const source = {versionId:'dwg',originalSha256:'a'.repeat(64)};
+  const heading = {id:'a',...source,text:'Фасад К2–Р4',cadSpace:'Фасады К2-Р4',anchor:'cad caption'};
+  const scheduleQuote = 'Экспликация помещений на отм. +2,400';
+  const schedule = {id:'b',...source,text:'{'+scheduleQuote+'}',anchor:'room schedule'};
+  const dimensions = ['Кассета — 2 мм','Кассета — 3 мм','Кассета — алюминиевый лист','Кассета — алюминиевый профилированный лист',
+    'Кассета — цоколь','Кассета — аттик'].map((text,index)=>({id:String(index),...source,text,anchor:'detail:'+index}));
+  const caption = explicitNotes.readDrawingCaptions([heading,{...heading,cadSpace:'Модель'}],targets,'dwg');
+  assert.deepEqual(caption.map(item=>item.source.quote),['Фасад К2–Р4']);
+  const evidence = collectEvidence(targets,[schedule],{evidence:[{target:'doc.floor_plans/0',line:schedule.id,
+    role:'drawing',quote:scheduleQuote}]},'presence').evidence;
+  assert.equal(evidence[0].reference,true);
+  const values = dimensions.map((line,index)=>({target:'data.cladding/'+[1,1,0,0,2,2][index],
+    line:line.id,role:'drawing',quote:line.text,subject:'Кассета',value:line.text.split(' — ')[1]}));
+  const verified = collectEvidence(targets,dimensions,{evidence:values},'value').evidence;
+  const result=evaluateChecklist(requirements,[...caption,...evidence,...verified],[{versionId:'dwg',format:'dwg'}],false);
+  assert.equal(result.rows.find(row=>row.key==='doc.facades').status,'present');
+  assert.equal(result.requests.some(row=>row.key==='doc.facades'),false);
+  const cladding=result.requests.find(row=>row.key==='data.cladding').text;
+  assert.match(cladding,/расхождение.+способ крепления/);
+  const withCoverage=evaluateChecklist(requirements,verified.filter(item=>item.value!=='3 мм'),[{versionId:'dwg',format:'dwg'}],false);
+  assert.doesNotMatch(withCoverage.requests.find(row=>row.key==='data.cladding').text,/расхождение/);
+});
+
 const url = process.env.SCENARIO_TEST_DATABASE_URL;
 test('sealed Scenario 1 receipt publishes from OCR, classification and facts, preserves supplements and prevents paid replay', {skip:!url}, async () => {
   const parsed = new URL(url);
@@ -34,9 +147,8 @@ test('sealed Scenario 1 receipt publishes from OCR, classification and facts, pr
   const previousEnabled = process.env.FACADE_SCENARIO_ONE_ENABLED;
   try {
     const migration = '43_receipt_analysis_scenario.sql';
-    for (const name of (await readdir('db/migrations')).filter(name => name.endsWith('.sql') && !name.startsWith('01_') && name < migration).sort()) {
-      await db.query(await readFile('db/migrations/'+name,'utf8'));
-    }
+    const migrations = (await readdir('db/migrations')).filter(name=>name.endsWith('.sql') && !name.startsWith('01_')).sort();
+    for (const name of migrations.filter(name=>name<migration)) await db.query(await readFile('db/migrations/'+name,'utf8'));
     const { transaction } = await import('../dist/src/modules/gateway/types.js');
     const { lockIntakeProject } = await import('../dist/src/modules/intake/gate.js');
     const { createReceipt, getInventory } = await import('../dist/src/modules/intake/receipts.js');
@@ -54,7 +166,7 @@ test('sealed Scenario 1 receipt publishes from OCR, classification and facts, pr
       [catalog,org,JSON.stringify(requirements),user]);
     const oldProject = randomUUID();
     await db.query("INSERT INTO projects(id,organization_id,name,catalog_version_id,project_stage) VALUES($1,$2,'Существующий объект',$3,'Стадия 1')",[oldProject,org,catalog]);
-    await db.query(await readFile('db/migrations/'+migration,'utf8'));
+    for (const name of migrations.filter(name=>name>=migration)) await db.query(await readFile('db/migrations/'+name,'utf8'));
     await db.query("INSERT INTO projects(id,organization_id,name,catalog_version_id,project_stage) VALUES($1,$2,'Учебный объект',$3,'Стадия 1')",[project,org,catalog]);
     process.env.FACADE_SCENARIO_ONE_ENABLED = '1';
     const create = options => transaction(db,tx=>createReceipt(tx,{projectId:project,createdBy:user,source:'upload',...options}));
@@ -167,6 +279,43 @@ test('sealed Scenario 1 receipt publishes from OCR, classification and facts, pr
     const {rows:unknown} = await db.query(`SELECT status,reason FROM project_reading_activity
       WHERE receipt_id=$1 AND stage='a1_ocr' ORDER BY id DESC LIMIT 1`,[next.receiptId]);
     assert.deepEqual(unknown,[{status:'unknown',reason:'provider_timeout_outcome_unknown'}]);
+
+    const legacyOperation = [first.version,'value','legacy'];
+    const oldAnswer = {evidence:[]};
+    await db.query(`INSERT INTO intake_scenario_one_calls(project_id,receipt_id,request_key,request_hash,preparation_id,model,state,result)
+      VALUES($1,$2,$3,$4,$5,$6,'answered',$7)`,
+      [project,next.receiptId,digest(legacyOperation),digest(request),snapshot.preparationId,request.model,oldAnswer]);
+    assert.deepEqual((await journalledScenarioCall(args,legacyOperation,request)).result,oldAnswer);
+    assert.equal(calls,1);
+    const uncertainOperation = [first.version,'value','legacy-unknown'];
+    await db.query(`INSERT INTO intake_scenario_one_calls(project_id,receipt_id,request_key,request_hash,preparation_id,model,state)
+      VALUES($1,$2,$3,$4,$5,$6,'sending')`,
+      [project,next.receiptId,digest(uncertainOperation),digest(request),snapshot.preparationId,request.model]);
+    assert.equal((await journalledScenarioCall(args,uncertainOperation,request)).state,'sending');
+    assert.equal(calls,1);
+
+    const expanded = await create({analysisScenario:1});
+    await fixture(expanded.receiptId,'c','Поэтажные планы. Панель НВФ — 8 мм.');
+    const limits = [];
+    const boundedProvider = async input => {
+      if (input.model === 'gemini-3.5-flash-lite') return provider(input);
+      assert.equal(input.reasoningEffort,'low');
+      const outputTokenLimit = input.maxTokens ?? 4096;
+      limits.push(outputTokenLimit);
+      input.onTelemetry({outputTokenLimit});
+      if (limits.length===1) {
+        input.onDiagnostic('provider_output_limit');
+        return null;
+      }
+      return provider(input);
+    };
+    assert.equal(await runReceipt(expanded.receiptId,{provider:boundedProvider}),'published');
+    assert.deepEqual(limits,[4096,8192]);
+    const {rows:recoveries} = await db.query(`SELECT status,reason,(fields->>'outputTokenLimit')::int AS cap
+      FROM project_reading_activity WHERE receipt_id=$1 AND stage='a1_facts' AND status<>'sending' ORDER BY id`,[expanded.receiptId]);
+    assert.deepEqual(recoveries,[{status:'rejected',reason:'provider_output_limit',cap:4096},{status:'completed',reason:null,cap:8192}]);
+    const recovered=(await readPreliminaryPackageReviews(db,project)).items[0];
+    assert.equal(recovered.rows.find(row=>row.key==='data.cladding').status,'present');
   } finally {
     if (previousEnabled === undefined) delete process.env.FACADE_SCENARIO_ONE_ENABLED;
     else process.env.FACADE_SCENARIO_ONE_ENABLED = previousEnabled;

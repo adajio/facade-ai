@@ -141,4 +141,13 @@ test('receipt preparation is atomic, replayable and admits only current readable
   const admitted = await client.query('SELECT version_id FROM intake_package_preparation_items WHERE manifest_id=$1 AND version_id=ANY($2::uuid[])',
     [withSignatures.manifestId, [signature.version, onlyCopy.version, detached.version, unknown.version]]);
   assert.deepEqual(admitted.rows.map(({ version_id }) => version_id), [onlyCopy.version]);
+
+  const resourceFork = await add('__MACOSX/._drawing.pdf', 'application/pdf', disguisedZip.occurrence);
+  await map(resourceFork, 'application/octet-stream', 'pdf-v1', null, {refusal:'pdf_inventory_failed'});
+  const realPdf = await add('__MACOSX/._actual.pdf', 'application/pdf', disguisedZip.occurrence);
+  await map(realPdf, 'pdf', 'pdf-v1', [{id:'1',locator:{page:1}}]);
+  const withSidecars = await tx(() => capture(client,input));
+  assert.equal(withSidecars.state,'ready');
+  assert.equal(withSidecars.manifest.items.find(item=>item.versionId===resourceFork.version).reason,'archive_resource_fork');
+  assert.equal(withSidecars.manifest.items.find(item=>item.versionId===realPdf.version).state,'available');
 });
