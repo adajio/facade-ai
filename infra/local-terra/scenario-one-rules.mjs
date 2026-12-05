@@ -51,8 +51,10 @@ export function collectEvidence(targets, lines, output, kind) {
     // A schedule of rooms can point to a plan, but cannot prove a plan was supplied.
     const scheduleOnly = target.key==='doc.floor_plans' && [quote,line.text].some(
       text=>/^\s*экспликация помещений(?:\s|$)/iu.test(text));
+    const dimensionQuote = target.id==='data.cladding/1' && containingDimensions(line.text,quote);
     return [{target:target.id, role:entry.role, quote, ...(kind === 'value' && {value,subject,
       ...(subjectSource !== line && {contextSource:sourceOf(subjectSource,subject)})}),
+      ...(dimensionQuote && {dimensionQuote}),
       ...(kind === 'presence' && (reference === true || scheduleOnly) && {reference:true}), source:sourceOf(line,quote)}];
   });
   return {evidence, rejected:evidence.length !== output.evidence.length};
@@ -100,6 +102,8 @@ const numericLabel = /^(?:[\p{N}\s.,/×хx-]|мм)+$/iu;
 const referenceLabel = /^(?:(?:к|на|по|для|согласно|см\.?|смотри)\s+(?:узл|узел|детал|разрез|сечени|чертеж|схем|лист|позиц)\p{L}*(?!\p{L})|(?:узел|деталь|разрез|сечение|черт[её]ж|схема|лист|поз\.)\s+(?:№\s*)?[\p{L}.-]*\d)/iu;
 const unfinishedLabel = /(?:^|\s)(?:в|к|по|на|с|со|из|для|под|без|и|или)$|(?:…|\.\.\.)$/iu;
 const dimensionsInQuote = /(?:\d{1,5}\s*[xх×]\s*){2,3}\d{1,5}\s*мм(?!\p{L})/giu;
+const facadeSystemName = /^(?:(?:конструкци\p{L}*\s+)?(?:навесн|вентилируем)\p{L}*.*систем\p{L}*|НВФ(?:\s|$))/iu;
+const specificFixing = /(?:кляммер|закл[её]п|саморез|винт|штифт|анкер|скоб|клипс|кле(?:й|ю|ем)|сварк|креп[её]ж|скрыт\p{L}*\s+креплен)/iu;
 const displaySubject = subject => clean(subject).replace(/^\d{1,3}[.)]\s+/u,'');
 const displayValue = item => item.target==='data.cladding/1'
   ? clean(item.value).replace(/^[-–—]\s+(?=\d)/u,'') : clean(item.value);
@@ -109,6 +113,13 @@ function measurementKey(value) {
   const compact = fold(value).replace(/\s/gu,'').replace(/[xх]/gu,'×').replaceAll(',','.');
   const scalar = /^(?:[bбtт][:=\-–—])?(\d+(?:\.\d+)?)мм$/u.exec(compact);
   return scalar ? Number(scalar[1]) + 'мм' : compact;
+}
+
+function containingDimensions(text, quote) {
+  const start = text.indexOf(quote);
+  if (text.indexOf(quote,start+1)!==-1) return;
+  return [...text.matchAll(dimensionsInQuote)].find(match=>match.index<=start &&
+    match.index+match[0].length>=start+quote.length)?.[0];
 }
 
 function completeMaterialSubject(item) {
@@ -127,7 +138,8 @@ function recordedProduct(item, products) {
   if (item.target==='facts/cladding-product') return item;
   const subject = fold(materialSubject(item));
   const thickness = measurementKey(displayValue(item));
-  const sizes = new Set([...item.quote.matchAll(dimensionsInQuote)].map(([value])=>measurementKey(value)));
+  const sizes = new Set([item.dimensionQuote,...[...item.quote.matchAll(dimensionsInQuote)].map(([value])=>value)]
+    .filter(Boolean).map(measurementKey));
   const candidates = new Map();
   for (const product of products) {
     const size = measurementKey(product.value);
@@ -145,7 +157,8 @@ function recordedProduct(item, products) {
 function claddingRequest(matches, extra, byVersion) {
   const products = extra.filter(item=>item.target==='facts/cladding-product' && completeMaterialSubject(item));
   const thickness = matches.filter(item=>item.target==='data.cladding/1' && item.value && !otherDimension(item));
-  const method = matches.filter(item=>item.target==='data.cladding/3' && item.value);
+  const method = matches.filter(item=>item.target==='data.cladding/3' && item.value &&
+    (!facadeSystemName.test(item.value.trim()) || specificFixing.test(item.value)));
   const sizes = extra.filter(item=>item.target==='facts/cladding-stock' && item.value);
   const lacks = (items,subject)=>!items.some(item=>fold(item.subject)===fold(subject));
   const sheetVariants = thickness.filter(item=>completeMaterialSubject(item) &&
@@ -155,24 +168,43 @@ function claddingRequest(matches, extra, byVersion) {
   if (!open.length && !missingStock.length) return;
   const sentences = [];
   const related = [...missingStock];
+  const variants = new Map();
+  function addMaterial(item, pending) {
+    const subject = materialSubject(item);
+    const name = fold(subject);
+    const value = displayValue(item);
+    const entry = variants.get(name) ?? {subject, pending:false, values:new Map()};
+    if (subject < entry.subject) entry.subject = subject;
+    entry.pending ||= pending;
+    const product = item.target==='facts/cladding-product';
+    const key = JSON.stringify([product,measurementKey(value)]);
+    if (!entry.values.has(key) || value < entry.values.get(key).value) entry.values.set(key,{value,product});
+    variants.set(name,entry);
+  }
+  for (const item of open) {
+    const product = recordedProduct(item,products);
+    if (!product && !completeMaterialSubject(item)) continue;
+    const representative = product ?? item;
+    addMaterial(representative,true);
+    related.push(item,representative);
+  }
+  for (const item of products) {
+    addMaterial(item,false);
+    related.push(item);
+  }
+  const labelsFor = pending => [...variants.values()].filter(entry=>entry.pending===pending).map(({subject,values})=>{
+    const measurements = [...values.values()].map(({value,product})=>
+      values.size===1 ? value : (product ? 'размер ' : 'толщина ') + value).sort();
+    return subject + ' (' + measurements.join(', ') + ')';
+  }).sort().join(', ');
   if (open.length) {
-    const variants = new Map();
-    for (const item of open) {
-      const product = recordedProduct(item,products);
-      if (!product && !completeMaterialSubject(item)) continue;
-      const representative = product ?? item;
-      const subject = materialSubject(representative);
-      const value = displayValue(representative);
-      const key = JSON.stringify([fold(subject),measurementKey(value)]);
-      const label = subject + ' (' + value + ')';
-      if (!variants.has(key) || label < variants.get(key)) variants.set(key,label);
-      related.push(item,representative);
-    }
-    const names = [...variants.values()].sort().join(', ');
+    const names = labelsFor(true);
     sentences.push('Просим подтвердить толщину и способ крепления ' +
       (names ? 'для элементов «' + names + '»' : 'облицовки') + ' и приложить проектные узлы.');
   }
   if (missingStock.length) sentences.push('Для листовых элементов укажите формат исходных листов и уточните способ монтажа, например скрытые кассеты или монтаж листов на заклёпках, если применимо.');
+  const recorded = labelsFor(false);
+  if (recorded) sentences.push('В документации также указаны «' + recorded + '».');
   const labels = sourcePaths(related,byVersion);
   if (labels.length) sentences.push('Сведения об этих элементах приведены в файлах ' + labels.join(', ') + '.');
   return sentences.join(' ');
