@@ -156,7 +156,7 @@ export async function indexNextProjectMemory(db: Pool, reader: MemoryIndexer, si
         const map = job.targetReaderVersion ? await targetMap(conn,job) : await reader.map(job);
         await writeMap(conn, map);
       } else {
-        await reader.materializeNative(job, job.readerVersion, job.ordinal, pdfPageFormat(job.format!) || job.format === 'image' ? 1 : 8, async (block) => {
+        await reader.materializeNative(job, job.readerVersion, job.ordinal, job.format === 'image' ? 1 : 8, async (block) => {
           signal?.throwIfAborted();
           await writeBlock(conn, job, block);
         });
