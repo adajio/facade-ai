@@ -217,8 +217,7 @@ test('A1 consolidates a recorded product and linked dimensional aliases while pr
   const request = (items,inventory)=>evaluateChecklist(requirements,items,inventory,false).requests[0].text;
   const text = request(facts,files);
   assert.equal(text,request(facts.toReversed(),files.toReversed()));
-  assert.match(text,/Клинкерная плитка Vega Original P 201 \(250х68х18 мм\)/);
-  assert.match(text,/Клинкерная плитка Vega Original P 201 \(21 мм\)/);
+  assert.match(text,/Клинкерная плитка Vega Original P 201 \(размер 250х68х18 мм, толщина 21 мм\)/);
   assert.match(text,/Клинкерная плитка Vega Original P 202 \(18 мм\)/);
   assert.doesNotMatch(text,/Original P \(18 мм\)|разрезу|см\. узел|Лист из стали с|Ссылки\.pdf/);
   assert.equal([...text.matchAll(/панель кассетная Z/giu)].length,1);
@@ -226,6 +225,29 @@ test('A1 consolidates a recorded product and linked dimensional aliases while pr
   const fallback = request(facts.slice(-3),files);
   assert.match(fallback,/подтвердить толщину и способ крепления облицовки/);
   assert.doesNotMatch(fallback,/разрезу|см\. узел|Лист из стали с/);
+});
+
+test('A1 preserves named products when attachment is known and distinguishes a facade system from an attachment method', async () => {
+  const catalog = JSON.parse(await readFile('infra/catalogs/intake-stage-1.json','utf8'));
+  const requirements = catalog.requirements.filter(item=>item.key==='data.cladding');
+  const targets = checklistTargets(requirements);
+  const files = [{versionId:'one',path:'Фасады.dwg',format:'dwg'},{versionId:'two',path:'Указания.pdf',format:'pdf'}];
+  const product = (subject,value) => ({target:'facts/cladding-product',role:'drawing',subject,value,
+    quote:subject+' '+value,source:{versionId:'one',anchor:subject}});
+  const anchor = {role:'drawing',source:{versionId:'two',anchor:'note'}};
+  const data = [product('Фасадная плитка Alfa 13','240×80×13 мм'),product('Декоративный камень Beta','200×90×24 мм'),
+    {...anchor,target:'data.cladding/3',subject:'Фасадная плитка Alfa 13',value:'Навесная фасадная система Orion',quote:'Навесная фасадная система Orion'},
+    {...anchor,target:'data.cladding/3',subject:'Декоративный камень Beta',value:'на кляммерах',quote:'на кляммерах'}];
+  const lines = [{id:'1',text:'Фасадная плитка Alfa',group:'g',position:1,versionId:'two',anchor:'name'},
+    {id:'2',text:'13, 240х80х13 мм',group:'g',position:2,versionId:'two',anchor:'size'}];
+  const short = collectEvidence(targets,lines,{evidence:[{target:'data.cladding/1',role:'drawing',
+    line:'2',quote:'13 мм',value:'13 мм',subject:'Фасадная плитка Alfa',subjectLine:'1'}]},'value').evidence;
+  assert.equal(short[0].dimensionQuote,'240х80х13 мм');
+  const text = evaluateChecklist(requirements,[...data,...short],files,false).requests[0].text;
+  assert.match(text,/для элементов «Фасадная плитка Alfa 13 \(240×80×13 мм\)»/);
+  assert.match(text,/также указаны «Декоративный камень Beta \(200×90×24 мм\)»/);
+  assert.doesNotMatch(text,/Alfa \(13 мм\)/);
+  assert.match(text,/Указания\.pdf/);
 });
 
 const url = process.env.SCENARIO_TEST_DATABASE_URL;
