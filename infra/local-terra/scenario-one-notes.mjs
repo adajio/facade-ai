@@ -34,17 +34,39 @@ const axis = String.raw`(?:\d{1,4}|\p{L}{1,3}\d{0,3})(?:/\d{1,3})?`;
 const span = axis + String.raw`\s*[-–—]\s*` + axis;
 const facadeCaption = new RegExp(String.raw`^фасады?\s+(?:в\s+осях\s+)?` +
   span + String.raw`(?:[,;\s]+` + span + String.raw`)*$`, 'iu');
+const detailCaption = /^(?:узел\s+(?:№\s*)?(?:\d{1,4}|[а-я])(?:[.\s]|$)|(?:узлы?|деталь)\s+(?:примыкани|утеплен|креплен|обрамлен))/iu;
+const detailReference = /^(?:\d+[.)]\s*)?(?:детали\s+и\s+)?узлы\s+(?:примыкани|креплен|обрамлен).*(?:см\.|по\s+(?:технологии|альбому|разделу)|разработать|производител)/iu;
+const facadeLayout = /(?:фасад|наружн\p{L}*\s+отделк|облицов)/iu;
+const facadeMaterial = /(?:плитк|клинкер|камень|кирпич|панел|керамогранит|фиброцемент|композит|ламел|кассет)/iu;
+const productRow = /^(?<name>\p{L}[^{}]{2,149}?)\s*[,;:]?\s+(?<dimensions>(?:\d{1,5}\s*[xх×]\s*){2,3}\d{1,5}\s*мм)\s*[.;]?$/iu;
 
 export function readDrawingCaptions(lines, targets, format) {
   if (!['dwg','dxf'].includes(format)) return [];
-  const facade = targets.find(target=>target.key==='doc.facades' && target.alternatives.some(
-    option=>option.mode==='presence' && option.sourceRole==='drawing'));
-  if (!facade) return [];
+  const targetFor = (key, mode) => targets.find(target=>target.key===key && target.alternatives.some(
+    option=>option.mode===mode && option.sourceRole==='drawing'));
+  const facade = targetFor('doc.facades','presence');
+  const detail = targetFor('doc.architecture_details','presence');
+  const cladding = targetFor('data.cladding','value');
   const result = [];
   for (const line of lines) {
-    if (typeof line.cadSpace !== 'string' || !facadeCaption.test(line.cadSpace.trim())) continue;
-    const quote = line.text.replace(/^\s*\{\\f[^;\n]+;([^{}\n]+)\}\s*$/iu,'$1').trim();
-    if (facadeCaption.test(quote)) result.push({target:facade.id,role:'drawing',quote,source:sourceOf(line,quote)});
+    const space = line.cadSpace ?? '';
+    for (const row of line.text.split(/\r?\n/u)) {
+      const quote = row.trim().replace(/^\{\\(?:C\d+|f[^;]+);/iu,'').replace(/\}$/u,'').trim();
+      if (!quote || quote.length > 800) continue;
+      if (facade && facadeCaption.test(space.trim()) && facadeCaption.test(quote))
+        result.push({target:facade.id,role:'drawing',quote,source:sourceOf(line,quote)});
+      if (detail) {
+        const reference = detailReference.test(quote);
+        if (reference || detailCaption.test(quote)) result.push({
+          target:detail.id,role:'drawing',quote,source:sourceOf(line,quote),...(reference && {reference:true}),
+        });
+      }
+      const product = cladding && facadeLayout.test(space) && productRow.exec(quote)?.groups;
+      if (product && facadeMaterial.test(product.name)) result.push({
+        target:'facts/cladding-product',role:'drawing',quote,source:sourceOf(line,quote),
+        subject:product.name.trim(),value:product.dimensions,
+      });
+    }
   }
   return result;
 }

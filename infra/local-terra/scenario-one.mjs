@@ -256,7 +256,8 @@ export async function processScenarioOne(args) {
     !['pdf_non_native_unreviewed','raster_graphics_unreviewed','pdf_native_empty'].includes(reason)))) issues.add('ограничения подготовки документов');
   const cursor = new Map(snapshot.indexCursor.map(item => [item.versionId,item]));
   const files = snapshot.files.map(file => ({...file,format: file.format === 'image'
-    ? file.path.split('.').at(-1)?.toLowerCase() : file.format === 'sig' ? 'pdf' : file.format}));
+    ? file.path.split('.').at(-1)?.toLowerCase() : file.format === 'sig' ? 'pdf' : file.format}))
+    .sort((a,b)=>a.path.localeCompare(b.path,'ru') || a.originalSha256.localeCompare(b.originalSha256));
   const evidence = [];
   for (const file of files) {
     if (issues.has('лимит обращений к модели') || isStopped()) break;

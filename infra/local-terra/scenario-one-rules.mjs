@@ -74,44 +74,63 @@ const draftLabels = new Map([
   ['doc.facade_brief', 'подписанное техническое задание на проектирование НВФ'],
 ]);
 
-function drawingRequest(requirement, status, missing, formats, matches, byVersion) {
+function sourcePaths(items, byVersion) {
+  return [...new Set(items.map(item=>byVersion.get(item.source.versionId)?.path).filter(Boolean))].sort();
+}
+
+function drawingRequest(requirement, status, missing, formats, accepted, byVersion) {
   const format = [...formats].map(item => item.toUpperCase()).join(' или ');
   const name = draftLabels.get(requirement.key) ?? requirement.part;
   const parts = missing.map(item=>item.alternatives.find(option=>option.subject)?.subject).filter(Boolean);
   const needed = parts.length && missing.length < (requirement.evidenceRule?.allOf?.length ?? 0) ? parts.join(', ') : name;
-  const labels = [...new Set(matches.map(item=>byVersion.get(item.source.versionId).path).filter(Boolean))];
   const ask = status === 'unassessed'
     ? 'Просим сверить, переданы ли материалы по позиции «' + needed + '» в формате ' + format + ', и дослать их при отсутствии.'
     : 'Просим направить недостающие материалы по позиции «' + needed + '» в формате ' + format + '.';
-  return labels.length && fullSets.has(requirement.key)
-    ? ask + ' В разборе подтверждены отдельные сведения в файлах ' + labels.slice(0,5).join(', ') + '.'
-    : ask;
+  const direct = sourcePaths(accepted.filter(item=>!item.reference),byVersion);
+  const references = sourcePaths(accepted.filter(item=>item.reference),byVersion).filter(path=>!direct.includes(path));
+  return [ask,
+    direct.length && 'В разборе подтверждены отдельные сведения в файлах ' + direct.join(', ') + '.',
+    references.length && 'Указания по позиции есть в файлах ' + references.join(', ') + '.',
+  ].filter(Boolean).join(' ');
 }
 
 const sheetMaterial = /(?:из лист|алюмини|металлическ|оцинкован|композит|кассет|ламел)/iu;
-const genericAttribute = /^(?:толщина|материал|размеры?|габариты)(?!\p{L})/iu;
+const genericAttribute = /^(?:толщин\p{L}*|материал|размеры?|габариты)(?!\p{L})/iu;
+const numericLabel = /^(?:[\p{N}\s.,/×хx-]|мм)+$/iu;
 const displaySubject = subject => clean(subject).replace(/^\d{1,3}[.)]\s+/u,'');
 const displayValue = item => item.target==='data.cladding/1'
   ? clean(item.value).replace(/^[-–—]\s+(?=\d)/u,'') : clean(item.value);
 
-function claddingRequest(matches, extra) {
+function otherDimension(item) {
+  const units = /(?:\bh\s*[:=]|(?:высот|глубин|ширин|длин)\p{L}*\s*[:=]?)\s*(\d+(?:[,.]\d+)?\s*мм)(?!\p{L})/giu;
+  const compact = value => fold(value).replace(/\s/gu,'');
+  return [...item.quote.matchAll(units)].some(([,value])=>compact(value)===compact(displayValue(item)));
+}
+
+function claddingRequest(matches, extra, byVersion) {
+  const products = extra.filter(item=>item.target==='facts/cladding-product');
   const thickness = matches.filter(item=>item.target==='data.cladding/1' && item.value &&
-    !genericAttribute.test(displaySubject(item.subject)));
+    !genericAttribute.test(displaySubject(item.subject)) && !numericLabel.test(displaySubject(item.subject)) && !otherDimension(item) &&
+    !products.some(product=>product.source.versionId===item.source.versionId &&
+      product.source.anchor===item.source.anchor && (product.quote.includes(item.quote) || item.quote.includes(product.quote)) &&
+      fold(product.value).includes(fold(displayValue(item)))));
   const method = matches.filter(item=>item.target==='data.cladding/3' && item.value);
   const sizes = extra.filter(item=>item.target==='facts/cladding-stock' && item.value);
-  const variants = [...new Map(thickness.map(item=>[fold(item.subject),item])).values()];
   const lacks = (items,subject)=>!items.some(item=>fold(item.subject)===fold(subject));
-  const sheetVariants = variants.filter(item=>sheetMaterial.test(item.subject) ||
+  const sheetVariants = thickness.filter(item=>sheetMaterial.test(item.subject) ||
     sheetMaterial.test(item.source.quote));
-  const open = variants.filter(({subject})=>lacks(method,subject));
+  const open = [...thickness,...products].filter(({subject})=>lacks(method,subject));
   const missingStock = sheetVariants.filter(({subject})=>lacks(sizes,subject));
   if (!open.length && !missingStock.length) return;
   const sentences = [];
   if (open.length) {
-    const names = open.slice(0,6).map(item=>displaySubject(item.subject) + ' (' + displayValue(item) + ')').join(', ');
+    const labels = open.map(item=>displaySubject(item.subject) + ' (' + displayValue(item) + ')').sort();
+    const names = [...new Map(labels.map(label=>[fold(label),label])).values()].join(', ');
     sentences.push('Просим подтвердить толщину и способ крепления для элементов «' + names + '» и приложить проектные узлы.');
   }
   if (missingStock.length) sentences.push('Для листовых элементов укажите формат исходных листов и уточните способ монтажа, например скрытые кассеты или монтаж листов на заклёпках, если применимо.');
+  const labels = sourcePaths([...open,...missingStock],byVersion);
+  if (labels.length) sentences.push('Сведения об этих элементах приведены в файлах ' + labels.join(', ') + '.');
   return sentences.join(' ');
 }
 
@@ -129,7 +148,7 @@ function requestFor({requirement, status, missing, formats, matches, accepted, b
   }
   const cadRequired = [...formats].every(format=>format==='dwg' || format==='dxf');
   if (status !== 'present' && editableDrawings.has(requirement.key) && formats.size && cadRequired && (accepted.length || missing.length))
-    return drawingRequest(requirement,status,missing,formats,matches,byVersion);
+    return drawingRequest(requirement,status,missing,formats,accepted,byVersion);
   if (!matches.length && accepted.some(item=>!item.reference) && formats.size)
     return 'Просим направить «' + name + '» в формате ' + [...formats].map(format=>format.toUpperCase()).join(' или ') + '.';
   if (status === 'not_found' || status === 'partial' && coverageComplete) {
@@ -149,7 +168,7 @@ export function evaluateChecklist(requirements, evidence, files, coverageComplet
     const positions = targets.filter(target => target.key === requirement.key);
     const targetsById = new Set(positions.map(position => position.id));
     const factTargets = requirement.key === 'data.cladding'
-      ? ['facts/data.cladding','facts/cladding-panel','facts/cladding-stock'] : ['facts/'+requirement.key];
+      ? ['facts/data.cladding','facts/cladding-panel','facts/cladding-stock','facts/cladding-product'] : ['facts/'+requirement.key];
     const extra = verified.filter(item => factTargets.includes(item.target));
     const accepted = verified.filter(item => targetsById.has(item.target));
     const formats = new Set(requiredFormats.get(requirement.key) ?? [...(requirement.formats ?? []), ...(requirement.equivalents ?? [])]);
@@ -167,7 +186,7 @@ export function evaluateChecklist(requirements, evidence, files, coverageComplet
       values.set(scope, variants);
     }
     const conflict = [...values.values()].some(variants => variants.size > 1);
-    const claddingGap = requirement.key==='data.cladding' && claddingRequest(matches, extra);
+    const claddingGap = requirement.key==='data.cladding' && claddingRequest(matches, extra, byVersion);
     const substrate = requirement.key==='doc.anchor_tests'
       ? verified.filter(item=>item.target==='facts/doc.concrete' && item.value) : [];
     const allFound = positions.length > 0 && !missing.length && !conflict && !claddingGap && !(fullSets.has(requirement.key) && !coverageComplete);
