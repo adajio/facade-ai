@@ -5,6 +5,7 @@
   import { denied, describe, id, interrupted, type Api } from './http';
   import { projectV1, scopedUrl } from './workspace';
   import { readingStopMessages, readingStopReason } from './reading-stop';
+  import type { FacadeAssessment } from './facade-assessment';
   import Notice from './Notice.svelte';
   import ScenarioOneLetter from './ScenarioOneLetter.svelte';
   import PreliminaryRequirementAnalysis from './PreliminaryRequirementAnalysis.svelte';
@@ -16,7 +17,10 @@
 
   type ReadingProgress = { totalWindows: number; mappedVersions: number; acceptedVersions: number;
     completed: number; covered: number; partial?: number; noMatch: number; refused: number; held: number; reading: number };
-  let { api, projectId, refreshKey, mode, canEdit = false, pinnedId, statusQuery }: { pinnedId?: string; statusQuery?: string | null; api: Api; projectId: string; refreshKey: number; canEdit?: boolean; mode: 'review' | 'letter' } = $props();
+  let { api, projectId, refreshKey, mode, canEdit = false, pinnedId, statusQuery, requirement, slice }: {
+    pinnedId?: string; statusQuery?: string | null; requirement?: string | null; slice?: string | null;
+    api: Api; projectId: string; refreshKey: number; canEdit?: boolean; mode: 'review' | 'letter';
+  } = $props();
   let reviews = $state<PreliminaryReview[]>([]);
   let selectedId = $state('');
   let manuallySelected = $state(false);
@@ -31,6 +35,35 @@
   let selected = $derived(reviews.find((item) => item.id === (pinnedId ?? selectedId)));
   const pinnedStatus = $derived(statusQuery && Object.hasOwn(preliminaryStatusLabels, statusQuery) ? statusQuery as PreliminaryStatus : undefined);
   const pinnedRows = $derived(selected?.rows.filter(row => !pinnedStatus || row.status === pinnedStatus) ?? []);
+  const pinnedRow = $derived(requirement ? pinnedRows.find(row => row.key === requirement) : undefined);
+  let pinnedTitle = $state<HTMLHeadingElement>();
+  let focusedRequirement: string | undefined;
+  $effect(() => {
+    const title = pinnedTitle;
+    if (pinnedRow?.key === focusedRequirement) return;
+    if (!pinnedRow || title) focusedRequirement = pinnedRow?.key;
+    if (pinnedRow && title) title.focus();
+  });
+  let engineerTarget = $state<{ reviewId: string; positionId: string; contextId: string; questionId: string }>();
+  $effect(() => {
+    const report = selected;
+    const positionId = pinnedRow?.key;
+    const project = projectId;
+    void refreshKey;
+    if (mode !== 'review' || !pinnedId || !positionId || !report?.isCurrent) return;
+    const controller = new AbortController();
+    void api.json<FacadeAssessment>(projectV1(project) + '/facade-assessment', { signal: controller.signal }).then(assessment => {
+      if (controller.signal.aborted) return;
+      engineerTarget = undefined;
+      if (assessment.projectId !== project || assessment.catalogVersionId !== report.catalogVersionId) return;
+      const matches = assessment.contexts.filter(area => area.kind === 'common').flatMap(area =>
+        area.questions.filter(question => question.requirement.positionId === positionId).map(question => ({
+          reviewId: report.id, positionId, contextId: area.assessmentContextId, questionId: question.id,
+        })));
+      if (matches.length === 1) engineerTarget = matches[0];
+    }).catch(() => { if (!controller.signal.aborted) engineerTarget = undefined; });
+    return () => controller.abort();
+  });
   let scopeNote = $derived(selected?.model === 'gemini-3.8-flash'
     ? selected.scopeNote.replace(/^Сценарий 1\. Проверено по чек-листу после классификации, OCR и извлечения фактов\.\s*/u, '')
     : selected?.scopeNote);
@@ -42,7 +75,13 @@
         data.report?.id !== letterReviewId || data.receipt?.receiptId !== selected?.receiptId) return;
     return readingStopReason(data.progress);
   });
-  let questions = $derived(selected ? preliminaryQuestions(selected.rows) : []);
+  const questions = $derived.by(() => {
+    const all = selected ? preliminaryQuestions(selected.rows) : [];
+    return requirement ? [
+      ...all.filter(question => question.rowKeys.has(requirement)),
+      ...all.filter(question => !question.rowKeys.has(requirement)),
+    ] : all;
+  });
   let counts = $derived(selected ? (Object.keys(preliminaryStatusLabels) as PreliminaryStatus[]).map((status) => ({
     status, count: selected!.rows.filter((row) => row.status === status).length,
   })) : []);
@@ -124,41 +163,72 @@
   });
 
   async function copyDraft() {
-    if (!selected) return;
+    const draft = selected;
+    if (!draft || error || !draft.draftText.trim()) return;
     try {
-      await navigator.clipboard.writeText(selected.draftText);
-      copied = 'Текст скопирован.';
+      await navigator.clipboard.writeText(draft.draftText);
+      if (selected?.id === draft.id) copied = 'Текст скопирован.';
     } catch {
+      if (selected?.id !== draft.id) return;
       textArea?.focus();
       textArea?.select();
       copied = 'Текст выделен. Скопируйте его обычной командой копирования.';
     }
+  }
+
+  function pinnedUrl(section: 'completeness' | 'letters', positionId?: string) {
+    return scopedUrl(projectId, section, { packageReview: pinnedId, result: pinnedStatus, requirement: positionId, slice });
   }
 </script>
 
 {#if error}
   <section class="card"><h2>Предварительный разбор пакета</h2><Notice kind="error" message={'Не удалось загрузить предварительный разбор: ' + error + (selected ? '. Показан последний полученный результат.' : '')} /><button type="button" onclick={() => retry++}>Повторить загрузку разбора</button></section>
 {/if}
-{#if pinnedId}
+{#if pinnedId && mode === 'review'}
   {#if selected}
-    <section class="card report-rows">
-      <header class="card-header"><h2>{pinnedStatus ? preliminaryStatusLabels[pinnedStatus] : 'Все результаты'} · {pinnedRows.length}</h2>
-        <a href={scopedUrl(projectId, 'completeness', {})}>К решениям инженера</a></header>
-      <p class="meta">{selected.isCurrent ? 'Предварительный разбор' : 'Исторический разбор'} · {date(selected.createdAt)} · Весь комплект</p>
-      {#if scopeNote}<p>{scopeNote}</p>{/if}
-      {#each pinnedRows as row (row.key)}
-        <details class="report-row"><summary>{row.title}</summary>
-          <PreliminaryRequirementAnalysis {row} receiptHref={scopedUrl(projectId, 'receipts', {}, selected.receiptId)} />
-        </details>
-      {:else}<p>В этом состоянии нет требований.</p>{/each}
+    <section class="card report-rows" aria-labelledby="pinned-review-title">
+      <header class="card-header">
+        <h2 id="pinned-review-title" bind:this={pinnedTitle} tabindex="-1">{pinnedRow?.title ?? ((pinnedStatus ? preliminaryStatusLabels[pinnedStatus] : 'Все результаты') + ' · ' + pinnedRows.length)}</h2>
+        {#if requirement}
+          <a href={pinnedUrl('completeness')}>К списку «{pinnedStatus ? preliminaryStatusLabels[pinnedStatus] : 'Все результаты'}»</a>
+        {:else}
+          <a href={scopedUrl(projectId, 'overview', { slice })}>К обзору проекта</a>
+        {/if}
+      </header>
+      <p class="meta">{selected.isCurrent ? 'Предварительный разбор' : 'Исторический разбор · только чтение'} · {date(selected.createdAt)} · Весь комплект</p>
+      {#if pinnedRow}
+        <PreliminaryRequirementAnalysis row={pinnedRow} receiptHref={scopedUrl(projectId, 'receipts', {}, selected.receiptId)} />
+        <PreliminaryRowChange row={pinnedRow} changes={selected.changes} />
+        <div class="actions">
+          {#if selected.isCurrent && !error && engineerTarget?.reviewId === selected.id && engineerTarget.positionId === pinnedRow.key}
+            <a class="button primary" href={scopedUrl(projectId, 'completeness', {
+              context: engineerTarget.contextId, result: pinnedStatus, slice, originReview: selected.id, originRequirement: pinnedRow.key,
+            }, engineerTarget.questionId)}>{canEdit ? 'Открыть решение по требованию' : 'Открыть требование в комплектности'}</a>
+          {/if}
+          <a class="button" href={pinnedUrl('letters', pinnedRow.key)}>Проверить предварительный текст письма</a>
+        </div>
+        {#if scopeNote}<details><summary>Границы разбора</summary><p>{scopeNote}</p></details>{/if}
+      {:else if requirement}
+        <p role="status">Это требование недоступно в выбранных результатах.</p>
+      {:else}
+        {#if scopeNote}<p>{scopeNote}</p>{/if}
+        <ul class="plain-list">
+          {#each pinnedRows as row (row.key)}
+            <li class="report-row"><a href={pinnedUrl('completeness', row.key)}>{row.title}</a></li>
+          {:else}<li>В этом состоянии нет требований.</li>{/each}
+        </ul>
+      {/if}
     </section>
-  {:else if !error}
-    <p role="status">{loaded ? 'Этот разбор недоступен.' : 'Загружаем разбор поступления…'}</p>
   {/if}
 {:else if selected}
   <section class="card preliminary-review" class:letter-sheet={mode === 'letter'} aria-label={mode === 'review' ? 'Предварительный разбор пакета' : 'Черновик письма по результатам проверки'}>
     <h2>{mode === 'review' ? 'Предварительный разбор пакета' : 'Черновик письма по результатам проверки'}</h2>
-    {#if reviews.length > 1}
+    {#if pinnedId && requirement}
+      <a href={pinnedUrl('completeness', requirement)}>К требованию в этом разборе</a>
+    {/if}
+    {#if pinnedId}
+      <a href={scopedUrl(projectId, 'letters', {})}>К актуальному составу письма</a>
+    {:else if reviews.length > 1}
       <label>Разбор
         <select bind:value={selectedId} onchange={() => { manuallySelected = true; copied = ''; }}>
           {#each reviews as item (item.id)}
@@ -208,6 +278,23 @@
         </tbody>
       </table></div></details>
     {:else}
+      <p class="notice"><strong>Предварительный текст для внутренней сверки.</strong> Допуск к отправке устанавливается по подтверждённым пунктам письма.</p>
+      <details class="letter-sources" open={Boolean(pinnedRow)}>
+        <summary>Основания вопросов письма</summary>
+        {#if questions.length}
+          <ol>
+            {#each questions as question (question.key)}
+              <li class:requested-ground={requirement && question.rowKeys.has(requirement)}>
+                <strong>{[...question.subjects].join(' / ')}</strong>
+                <p>{question.text}</p>
+                <PreliminarySources sources={question.sources} label={question.subjects.size === 1 ? 'Основания вопроса по свойству «' + question.property + '»' : 'Источники этого вопроса'} />
+              </li>
+            {/each}
+          </ol>
+        {:else}
+          <p>Для этого разбора нет сохранённых адресных оснований вопросов письма.</p>
+        {/if}
+      </details>
       {#if letterStop}
         <div class="notice letter-reading-stop">
           <div role="status">
@@ -215,7 +302,7 @@
             <p>{readingStopMessages[letterStop]}</p>
 
           </div>
-          <a href={scopedUrl(projectId, 'completeness', {})}>Сверить требования и источники</a>
+          <a href={pinnedId ? pinnedUrl('completeness', requirement ?? undefined) : scopedUrl(projectId, 'completeness', {})}>Сверить требования и источники</a>
         </div>
       {/if}
       {#if selected.changes?.baselineId === null}
@@ -252,21 +339,7 @@
       <label class="draft-label"><span class="visually-hidden">Текст предварительного черновика</span>
         <textarea class="draft-paper" bind:this={textArea} readonly rows="7" value={selected.draftText}></textarea>
       </label>
-      <div class="actions"><button class="primary" type="button" onclick={copyDraft}>Скопировать текст</button><span role="status">{copied}</span></div>
-      {/if}
-      {#if questions.length}
-        <details class="letter-sources">
-          <summary>Основания вопросов письма</summary>
-          <ol>
-            {#each questions as question (question.key)}
-              <li>
-                <strong>{[...question.subjects].join(' / ')}</strong>
-                <p>{question.text}</p>
-                <PreliminarySources sources={question.sources} label={question.subjects.size === 1 ? 'Основания вопроса по свойству «' + question.property + '»' : 'Источники этого вопроса'} />
-              </li>
-            {/each}
-          </ol>
-        </details>
+      <div class="actions"><button type="button" onclick={copyDraft} disabled={!selected.draftText.trim() || Boolean(error)}>Скопировать предварительный текст</button><span role="status">{copied}</span></div>
       {/if}
     {/if}
   </section>
@@ -276,10 +349,13 @@
     {/key}
   {/if}
 {/if}
+{#if pinnedId && !selected && !error}
+  <p role="status">{loaded ? 'Этот разбор недоступен.' : 'Загружаем разбор поступления…'}</p>
+{/if}
 
 <style>
   .report-row { border-top:1px solid var(--line); }
-  .report-row > summary { padding:.85rem 0; }
+  .report-row > a { display:block; padding:.85rem 0; }
   .letter-sheet { border-top:3px solid var(--rail); }
   .draft-paper { min-height:11rem; max-height:70dvh; field-sizing:content; border:1px solid var(--line); background:#fdfdfb; padding:clamp(16px,2vw,30px); font-family:Georgia,"Times New Roman",serif; font-size:1.1rem; line-height:1.62; }
   .draft-label { margin:1rem 0; }
@@ -288,6 +364,7 @@
   .letter-reading-stop p { margin: 0 0 .35rem; }
   .letter-sources { margin-block-start: .85rem; }
   .letter-sources li + li { margin-block-start: .7rem; }
+  .requested-ground { border-inline-start: 2px solid var(--rail); padding-inline-start: .65rem; }
   .letter-sources p { margin: .35rem 0; }
   .letter-changes { margin-block-end: .85rem; }
   .letter-changes .form-row { align-items: start; }

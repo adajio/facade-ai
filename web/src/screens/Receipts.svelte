@@ -603,7 +603,7 @@
     const resume = resumeItems;
     const mode = leaveOpen ? 'open' : 'once';
     if (!active && analysisScenario === 1 && !capabilities?.analysisScenarios?.includes(1)) {
-      operationError = analysisScenarioLabel(1) + ' сейчас недоступен.';
+      operationError = analysisScenarioLabel(1) + ' сейчас недоступна.';
       return;
     }
     const scenario = draft?.analysisScenario ?? selectedAnalysisScenario ?? capabilities?.defaultAnalysisScenario;
@@ -856,7 +856,7 @@
       {:else}
         <label>{existing ? 'Исходный файл' : 'Файлы или архивы'}<input type="file" class="file-picker" multiple={!existing} required onchange={selectFiles} disabled={pending} /></label>
       {/if}
-      {#if !active && !existing && !resumeItems && capabilities?.analysisScenarios?.includes(1)}
+      {#if !active && !existing && !resumeItems && (capabilities?.analysisScenarios?.length ?? 0) > 1}
         <label>Разбор поступления<select value={analysisScenario} onchange={(event) => {
           selectedAnalysisScenario = event.currentTarget.value === '1' ? 1 : 2;
           draft = undefined;
@@ -864,7 +864,10 @@
           <option value={1}>{analysisScenarioLabel(1)}</option>
           <option value={2}>{analysisScenarioLabel(2)}</option>
         </select></label>
-        {#if analysisScenario === 1 && capabilities.analysisBases?.length}
+        <p class="meta mode-note">{analysisScenario === 1 ? 'Проверка по требованиям каталога с возможностью учесть досылку к предыдущему разбору.' : 'Система готовит предварительный разбор и уточняет открытые вопросы по участкам документов.'}</p>
+      {/if}
+      {#if !active && !existing && !resumeItems}
+        {#if analysisScenario === 1 && capabilities?.analysisBases?.length}
           <label>Досылка к разбору<select bind:value={analysisBaseReviewId} onchange={() => draft = undefined} disabled={pending}>
             <option value="">Новое поступление без предыдущих материалов</option>
             {#each capabilities.analysisBases as base (base.id)}
@@ -938,16 +941,20 @@
       {#if totalReceipts !== undefined}<span class="meta">Всего · {count(totalReceipts)}</span>{/if}
     </div>
     {#if list.length}
-      <div class="table-wrap">
+      <div class="table-wrap receipt-register">
         <table><thead><tr><th>Поступление</th><th>Канал</th><th>Разбор</th><th>Опись</th><th>Принято</th></tr></thead>
           <tbody>
             {#each list as receipt (receipt.receiptId)}
               <tr>
                 <td><a class="row-link" href={url(receipt.receiptId)} aria-current={receipt.receiptId === activeReceipt ? 'true' : undefined}>Поступление №{receipt.number}</a></td>
-                <td>{receipt.source === 'import' ? 'Ссылка' : 'Файлы'}</td>
-                <td>{analysisScenarioLabel(receipt.analysisScenario ?? 2)}</td>
+                <td class="channel">{receipt.source === 'import' ? 'Ссылка' : 'Файлы'}</td>
+                <td class="mode">{analysisScenarioLabel(receipt.analysisScenario ?? 2)}</td>
                 <td>{receipt.inventoryOpen ? 'Открыта' : 'Зафиксирована'}</td>
-                <td>{date(receipt.createdAt)}</td>
+                <td>{date(receipt.createdAt)}
+                  <details class="receipt-more"><summary>Подробнее</summary>
+                    <span>Канал · {receipt.source === 'import' ? 'Ссылка' : 'Файлы'}</span>
+                    <span>Разбор · {analysisScenarioLabel(receipt.analysisScenario ?? 2)}</span>
+                  </details></td>
               </tr>
             {/each}
           </tbody>
@@ -1140,5 +1147,15 @@
   .intake-sheet form { max-width:660px; }
   input.file-picker { border:1px dashed #91a3bc; background:#f5f8fd; padding:15px; min-height:62px; }
   input::file-selector-button { color:var(--accent-text); background:white; padding:7px 12px; border:1px solid #a8b7cf; border-radius:4px; margin-inline-end:12px; }
+  .mode-note { margin:0; }
+  .receipt-more { display:none; }
+  @media(max-width:680px){
+    .receipt-register table { width:100%; min-width:0; table-layout:fixed; }
+    .receipt-register :is(td,th){white-space:normal; overflow-wrap:anywhere; padding:.6rem .45rem;}
+    .receipt-register thead th:nth-child(2), .receipt-register thead th:nth-child(3),
+    .receipt-register .channel,.receipt-register .mode {display:none;}
+    .receipt-more {display:block;margin-top:.4rem;font-size:.85rem;}
+    .receipt-more span {display:block;margin-top:.3rem;}
+  }
   .receipt-actions { margin-bottom: .8rem; }
 </style>

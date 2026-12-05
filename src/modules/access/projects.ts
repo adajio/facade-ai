@@ -1,4 +1,6 @@
 import { inventoryOpen } from '../intake/receipts.js';
+import { projectProcessingPageSize } from '../work-slice/processing-contract.js';
+import { projectListProcessing } from '../work-slice/processing.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -397,6 +399,16 @@ function configuredViewers() {
 export function registerProjects(app: FastifyInstance, db: Pool) {
   const automaticViewers = configuredViewers();
   app.get('/api/me', (request) => listProjects(db, request));
+  app.get<{ Querystring: { projectIds?: string } }>('/api/me/project-processing', async (request) => {
+    const session = await readSession(db, request);
+    const value = request.query.projectIds;
+    const requested = typeof value === 'string' ? value.split(',') : [];
+    if (!requested.length || requested.length > projectProcessingPageSize) {
+      throw invalid('invalid_project_processing_batch');
+    }
+    const projectIds = [...new Set(requested.map(uuid))];
+    return projectListProcessing(db, projectIds, session);
+  });
 
   app.post('/api/projects', async (request, reply) => {
     const payload = object(request.body);

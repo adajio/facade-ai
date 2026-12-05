@@ -77,6 +77,8 @@
   let budgetHeld = $derived(budget?.state === 'frozen' || (budget?.state === 'ready' && budget.remainingUsdNanos === 0));
   let closeSourceButton = $state<HTMLButtonElement>();
 
+  const searchFirst = $derived(budgetHeld && !questionId && !sourceId && !versionId);
+
   function projectLink(source?: string | null, questionId = context.objectId) {
     return scopedUrl(context.project.id, 'copilot', { scope: context.scopeId, source }, questionId);
   }
@@ -214,7 +216,45 @@
   </ul>
 {/snippet}
 
+{#snippet searchPanel()}
+<section class="card">
+  <h2>{context.canEdit ? 'Поиск по источникам' : 'Поиск по опубликованным фрагментам'}</h2>
+  {#if !context.canEdit && context.scopeId}
+    <a href={scopedUrl(context.project.id, 'fragments', { scope: context.scopeId })}>Открыть опубликованные фрагменты</a>
+  {/if}
+  <form onsubmit={requestSearch}>
+    <label>Слово или точная фраза<input type="search" required maxlength="200" bind:value={searchText} /></label>
+    <button type="submit">Найти</button>
+  </form>
+  <Notice kind="error" message={searchProblem} />
+  {#if search}
+    <p class="meta">Результаты поиска без модели по запросу «{submittedSearch}»</p>
+    {#if !search.sources.length}
+      <p>В доступных для поиска материалах совпадений нет.</p>
+    {:else if search.mode === 'originals'}
+      {@render sources(search.sources)}
+    {:else}
+      <ul class="plain-list copilot-sources">
+        {#each search.sources as item (item.id)}
+          <li>
+            <a href={projectLink(item.id)}>Опубликованный фрагмент · стр. {item.page}</a>
+            <blockquote>{item.quote}</blockquote>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if search.mode === 'originals' && search.windows?.length}
+      <h3>Адреса с остатком проверки</h3>
+      {@render sources(search.windows)}
+    {/if}
+    {@render limits(search.limitations)}
+  {:else if submittedSearch && !searchProblem}
+    <p role="status">Ищем совпадения…</p>
+  {/if}
+</section>
+{/snippet}
 <div class="copilot-layout">
+{#if searchFirst}{@render searchPanel()}{/if}
 {#if context.canEdit}
   <section class="card">
     <h2>Задать вопрос по комплекту</h2>
@@ -355,41 +395,7 @@
   </section>
 {/if}
 
-<section class="card">
-  <h2>{context.canEdit ? 'Поиск по источникам' : 'Поиск по опубликованным фрагментам'}</h2>
-  {#if !context.canEdit && context.scopeId}
-    <a href={scopedUrl(context.project.id, 'fragments', { scope: context.scopeId })}>Открыть опубликованные фрагменты</a>
-  {/if}
-  <form onsubmit={requestSearch}>
-    <label>Слово или точная фраза<input type="search" required maxlength="200" bind:value={searchText} /></label>
-    <button type="submit">Найти</button>
-  </form>
-  <Notice kind="error" message={searchProblem} />
-  {#if search}
-    <p class="meta">Результаты поиска без модели по запросу «{submittedSearch}»</p>
-    {#if !search.sources.length}
-      <p>В доступных для поиска материалах совпадений нет.</p>
-    {:else if search.mode === 'originals'}
-      {@render sources(search.sources)}
-    {:else}
-      <ul class="plain-list copilot-sources">
-        {#each search.sources as item (item.id)}
-          <li>
-            <a href={projectLink(item.id)}>Опубликованный фрагмент · стр. {item.page}</a>
-            <blockquote>{item.quote}</blockquote>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    {#if search.mode === 'originals' && search.windows?.length}
-      <h3>Адреса с остатком проверки</h3>
-      {@render sources(search.windows)}
-    {/if}
-    {@render limits(search.limitations)}
-  {:else if submittedSearch && !searchProblem}
-    <p role="status">Ищем совпадения…</p>
-  {/if}
-</section>
+{#if !searchFirst}{@render searchPanel()}{/if}
 </div>
 
 <style>

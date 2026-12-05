@@ -26,6 +26,7 @@
   let editable = $derived(facts && context.canEdit && !context.params.has('revision'));
   let observations = $state<ObservationPage>();
   let problem = $state('');
+  let retry = $state(0);
   let error = $state('');
   let status = $state('');
   let busy = $state(false);
@@ -46,6 +47,7 @@
   };
 
   $effect(() => {
+    void retry;
     const version = summary.version;
     const path = projectV1(context.project.id) + '/facade-assessment/' + id(version) + '/observations';
     const stop = new AbortController();
@@ -156,7 +158,7 @@
     {#if selection}<a href={href()}>К списку сведений</a>
     {:else if after}<a href={href()}>Первая страница</a>{/if}
   </div>
-  <Notice kind="error" message={problem} />
+  {#if problem}<Notice kind="error" message={'Не удалось загрузить найденные сведения. ' + problem} /><button onclick={() => retry++}>Обновить сведения</button>{/if}
   <Notice kind="error" message={error} />
   <Notice kind="success" message={status} />
   {#if resetPage}<p role="status">Версия сведений изменилась. Показана первая страница.</p>{/if}

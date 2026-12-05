@@ -26,7 +26,7 @@
   import { readingStopMessages, readingStopReason } from './reading-stop';
   import { scopedUrl } from './workspace';
   import type { WorkSlice } from './work-slice';
-  let { data, slice, updatedAt, error, canEdit, api, contextId, refreshKey, documents, confirmedStop }: { confirmedStop?: string; documents?: Snippet; api: Api; contextId: string | null; refreshKey: number; data: TerraReading; slice: WorkSlice; updatedAt?: number; error: string; canEdit: boolean } = $props();
+  let { data, slice, updatedAt, error, canEdit, api, contextId, pinnedSlice, refreshKey, documents, confirmedStop }: { confirmedStop?: string; documents?: Snippet; api: Api; contextId: string | null; pinnedSlice?: string | null; refreshKey: number; data: TerraReading; slice: WorkSlice; updatedAt?: number; error: string; canEdit: boolean } = $props();
   const receipt = $derived(data.receipt);
   const progress = $derived(data.progress);
   const report = $derived(data.report);
@@ -53,6 +53,7 @@
   {#if receipt}
     <StartDecision {api} projectId={slice.projectId} {contextId} version={slice.assessment?.version} {refreshKey}/>
   {/if}
+  {@render documents?.()}
   <section class="card results-sheet" aria-labelledby="terra-title">
     <header><h2 id="terra-title">Комплектность поступления</h2>
       {#if receipt}<a class="receipt-no" href={scopedUrl(slice.projectId, 'receipts', {scope:slice.scopeId}, receipt.receiptId)}>№ {count(receipt.receiptNumber)}</a>{/if}
@@ -62,7 +63,7 @@
       <div class="review-total"><strong>{count(evaluated)} <small>/ {count(total)}</small></strong><span>требований с предварительной оценкой</span></div>
       <div class="distribution" aria-hidden="true">{#each results as item}{#if item.n}<i class={item.status} style:flex={item.n}></i>{/if}{/each}</div>
       <ul class="outcomes" aria-label="Результаты по требованиям">
-        {#each results as item}<li><a href={scopedUrl(slice.projectId, 'completeness', {packageReview:report.id, result:item.status})}><i class={item.status} aria-hidden="true"></i>{preliminaryStatusLabels[item.status]} <b>{count(item.n)}</b></a></li>{/each}
+        {#each results as item}<li><a href={scopedUrl(slice.projectId, 'completeness', {packageReview:report.id, result:item.status, slice:pinnedSlice})}><i class={item.status} aria-hidden="true"></i>{preliminaryStatusLabels[item.status]} <b>{count(item.n)}</b></a></li>{/each}
       </ul>
       <div class="actions"><a class="button primary" href={matrix}>Открыть требования и источники</a>
         {#if report.draftAvailable}<a href={scopedUrl(slice.projectId, 'letters', { scope:slice.scopeId })}>{report.hasQuestions === false ? 'Проверить состав письма' : 'Открыть черновик письма'}</a>{/if}
@@ -81,7 +82,6 @@
 {:else if receipt?.primaryRequest?.status === 'unknown'}
   <p class="reading-note" role="status">Ответ системы чтения пока не подтверждён. Сохранённые основания доступны в требованиях.</p>
 {/if}
-{@render documents?.()}
 {#if receipt}
   <details class="summary-disclosure reading-detail">
     <summary>Подробное чтение документов</summary>
@@ -153,7 +153,9 @@
   </details>
 {/if}
 <style>
-  .outcome-spread { display:grid; grid-template-columns:minmax(0,.82fr) minmax(0,1.4fr); gap:16px; }
+  .outcome-spread { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:14px; margin-bottom:14px; align-items:start; }
+  .outcome-spread > :global(.decision-sheet) { grid-column:1/-1; }
+  .outcome-spread > :global(.card) { margin:0; }
   .results-sheet { margin:0; padding:clamp(20px,2.25vw,32px); }
   .results-sheet:only-child { grid-column:1/-1; }
   header { display:flex; justify-content:space-between; align-items:baseline; gap:.5rem; }

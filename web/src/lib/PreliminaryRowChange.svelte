@@ -40,7 +40,6 @@
     {#if findingChanged}
       <dl class="findings">
         <dt>{earlierReceipt ? 'Вывод по предыдущему поступлению' : 'Первоначальный вывод'}</dt><dd>{change.previousFinding}</dd>
-        <dt>Вывод в этой редакции</dt><dd>{row.finding}</dd>
       </dl>
     {/if}
     {#if change.analysisChanged}

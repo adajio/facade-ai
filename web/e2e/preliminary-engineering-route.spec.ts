@@ -462,7 +462,7 @@ test('Ссылка на результат сохраняет конкретны
   await page.goto(base + '?packageReview=review&result=partial');
   await expect(page.getByRole('heading', {name: 'Частично · 5'})).toBeVisible();
   await expect(page.locator('.report-rows')).toContainText('Исторический разбор');
-  await expect(page.locator('.report-row summary').first()).toHaveText('Требование 1');
+  await expect(page.locator('.report-row a').first()).toHaveText('Требование 1');
   await page.goto(base + '?packageReview=unknown&result=partial');
   await expect(page.getByRole('status').filter({hasText: 'Этот разбор недоступен.'})).toBeVisible();
   await expect(page.locator('.report-row')).toHaveCount(0);
@@ -473,6 +473,88 @@ test('Ссылка на результат сохраняет конкретны
   await page.unroute('**/preliminary-package-reviews');
   await page.getByRole('button', {name:'Повторить загрузку разбора'}).click();
   await expect(page.getByRole('heading', {name: 'Частично · 5'})).toBeVisible();
+});
+
+test('Не найдено открывает точное требование и возвращает к сохранённому результату', async ({ page }) => {
+  await fixture(page, true, false, true);
+  const results = base + '?packageReview=structured&result=not_found&slice=processing-slice';
+  await page.goto(results);
+  const list = page.getByRole('region', { name: 'Не найдено · 4' });
+  await list.getByRole('link', { name: 'Требование 3', exact: true }).click();
+  const detail = page.getByRole('region', { name: 'Требование 3', exact: true });
+  await expect(detail.getByRole('heading', { name: 'Требование 3', exact: true })).toBeFocused();
+  await expect(detail.getByRole('list', { name: 'Адреса проверки области по свойству «Деформационные швы»' }))
+    .toContainText('Синтетическая цитата с листа');
+  await detail.getByRole('link', { name: 'Открыть решение по требованию' }).click();
+  await expect(page).toHaveURL(new RegExp('/completeness/question-2\\?'));
+  expect(new URL(page.url()).searchParams.get('context')).toBe(contextId);
+  await expect(detail.getByRole('form', { name: 'Решение инженера по требованию' })).toBeVisible();
+  await detail.getByRole('link', { name: 'К требованию в исходном разборе' }).click();
+  await expect(detail.getByRole('link', { name: 'К списку «Не найдено»' })).toHaveAttribute('href', results);
+  await detail.getByRole('link', { name: 'К списку «Не найдено»' }).click();
+  await expect(list).toBeVisible();
+
+  await page.route('**/facade-assessment', route => route.fulfill({ json: {
+    projectId, catalogVersionId: 'other-catalog',
+    contexts: [{ kind: 'common', assessmentContextId: contextId, questions: [{ id: 'other-question',
+      requirement: { positionId: 'key-2' } }] }],
+  } }));
+  await list.getByRole('link', { name: 'Требование 3', exact: true }).click();
+  await expect(detail.getByRole('link', { name: 'Открыть решение по требованию' })).toHaveCount(0);
+  await expect(detail.getByText('На листе ось не подписана.', { exact: false })).toBeVisible();
+});
+
+test('Историческое требование и черновик остаются в одном разборе', async ({ page }) => {
+  await fixture(page, true, false, true);
+  const detailPath = base + '?packageReview=review&result=not_found&requirement=key-2&slice=processing-slice';
+  await page.goto(detailPath);
+  const detail = page.getByRole('region', { name: 'Требование 3', exact: true });
+  await expect(detail).toContainText('Исторический разбор · только чтение');
+  await expect(detail).toContainText('Синтетический вывод 3');
+  await expect(detail.getByRole('link', { name: 'Открыть решение по требованию' })).toHaveCount(0);
+  await detail.getByRole('link', { name: 'Проверить предварительный текст письма' }).click();
+  const letter = page.getByRole('region', { name: 'Черновик письма по результатам проверки' });
+  await expect(letter.getByLabel('Текст предварительного черновика')).toHaveValue('Синтетический черновик');
+  await expect(letter.getByText('Исторический разбор', { exact: true })).toBeVisible();
+  await letter.getByRole('link', { name: 'К требованию в этом разборе' }).click();
+  await expect(page).toHaveURL(detailPath);
+  await expect(detail).toContainText('Синтетический вывод 3');
+});
+
+test('Допуск и количество пунктов письма появляются только после ответа сервера', async ({ page }) => {
+  await fixture(page, true, false, true);
+  let release!: () => void;
+  const delay = new Promise<void>(resolve => { release = resolve; });
+  let failing = true;
+  await page.route('**/letters/eligible?*', async route => {
+    await delay;
+    if (failing) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+    return route.fulfill({ json: { holds: [], items: [{ questionId: 'question-0', questionVersion: 1, decisionId: 'decision',
+      subject: 'Требование 1', kind: 'confirmed_missing', recipient: 'Заказчик', action: 'Представить', wording: 'Представьте основание.' }] } });
+  });
+  const letters = `/projects/${projectId}/letters`;
+  await page.goto(letters + '?context=' + contextId + '&requirement=question-0&result=present');
+  const eligibility = page.getByRole('region', { name: 'Допуск к письму' });
+  await expect(eligibility.getByRole('status')).toContainText('Проверяем, какие пункты подтверждены для письма');
+  await expect(eligibility.getByText('Подтверждено инженером к запросу', { exact: false })).toHaveCount(0);
+  release();
+  await expect(eligibility.getByRole('alert')).toBeVisible();
+  await expect(eligibility.getByText('Подтверждено инженером к запросу', { exact: false })).toHaveCount(0);
+  failing = false;
+  await eligibility.getByRole('button', { name: 'Повторить проверку допуска' }).click();
+  await expect(eligibility).toContainText('Подтверждено инженером к запросу · 1');
+  await expect(eligibility.getByRole('link', { name: 'К решению по требованию' }))
+    .toHaveAttribute('href', base + '/question-0?context=' + contextId + '&result=present');
+  await expect(eligibility).toContainText('Представьте основание.');
+  const draft = page.getByRole('region', { name: 'Черновик письма по результатам проверки' });
+  const basis = draft.getByText('Основания вопросов письма', { exact: true });
+  await expect(basis).toBeVisible();
+  const copy = draft.getByRole('button', { name: 'Скопировать предварительный текст' });
+  await expect(copy).toBeEnabled();
+  expect(await basis.evaluate(node => {
+    const button = node.closest('section')?.querySelector('button');
+    return Boolean(button && node.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })).toBe(true);
 });
 
 test('Черновик показывает причину остановки чтения именно для выбранного разбора', async ({ page }) => {
@@ -563,7 +645,7 @@ test('Новый проект предлагает Сценарий 1 с воз�
   await fixture(page,true,false,false,false,true,1);
   await page.goto(`/projects/${projectId}/receipts?upload=1`);
   const select = page.getByLabel('Разбор поступления');
-  await expect(select.locator('option')).toHaveText(['Сценарий A1', 'Сценарий A2']);
+  await expect(select.locator('option')).toHaveText(['Проверка по каталогу', 'Первичный и углублённый разбор']);
   await expect(select).toHaveValue('1');
   await select.selectOption('2');
   await expect(select).toHaveValue('2');
@@ -576,11 +658,11 @@ test('Обработка комплекта видна между раздела
   await page.route('**/processing-status', route => {
     requests++;
     if (offline) return route.fulfill({status:503,json:{code:'unavailable'}});
-    return route.fulfill({json:{projectId,receipts:[{receiptId,number:17,steps:[
+    return route.fulfill({json:{projectId,receipts:[{receiptId,number:17,reviewId:'review',steps:[
       {stage:'upload',state:'done',done:2,total:2,changedAt:null,reason:null},
       {stage:'archive',state:'done',done:1,total:1,changedAt:null,reason:null},
       {stage:'index',state:'done',done:2,total:2,changedAt:null,reason:null},
-      {stage:'reading',state,done:state==='done'?4:2,total:4,changedAt:null,reason:state==='done'?'published':null},
+      {stage:'reading',state,done:state==='done'?4:2,total:4,changedAt:null,reason:state==='done'?'published':state==='stopped'?'no_useful_change':null},
     ]}]}}); });
   await page.goto('/projects/'+projectId+'/overview');
   const strip=page.getByRole('region',{name:'Обработка комплектов'});
@@ -593,11 +675,16 @@ test('Обработка комплекта видна между раздела
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await expect(strip).toContainText('Распознавание приостановлено');
   await expect(strip.getByRole('link',{name:'Открыть поступление №17'})).toHaveAttribute('href',new RegExp(receiptId));
+  await expect(strip.getByRole('link',{name:'Сверить требования'})).toHaveAttribute('href',base+'?packageReview=review');
   offline=true;
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await expect(strip).toContainText('Статус не обновлён');
+  await expect(strip.getByRole('link',{name:'Сверить требования'})).toHaveCount(0);
   offline=false;state='done';
   await strip.getByRole('button',{name:'Обновить статус'}).click();
-  await expect(strip).toContainText('Результат готов');
+  await expect(strip).toContainText('Предварительный разбор готов');
+  await strip.getByRole('link',{name:'Открыть разбор'}).click();
+  await expect(page).toHaveURL(new RegExp('packageReview=review'));
+  await expect(page.getByRole('heading',{name:/Все результаты/})).toBeVisible();
   expect(requests).toBeGreaterThanOrEqual(4);
 });

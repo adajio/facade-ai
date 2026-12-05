@@ -6,6 +6,7 @@
     project: Project; section: Section; collapsed: boolean; toggle: () => void;
     link: (section: Section) => string; counts: Partial<Record<Section, number>>;
   } = $props();
+  const countLabels: Partial<Record<Section,string>> = { completeness:'к проверке', receipts:'активных загрузок', letters:'пунктов к письму', members:'участников' };
   const tasks = ['overview','receipts','completeness','letters'] as const;
   const tools = ['fragments','copilot','settings','members'] as const;
   const current = $derived(section === 'facts' || section === 'questions' ? 'completeness' : section);
@@ -17,10 +18,10 @@
 </script>
 {#snippet entry(item: typeof tasks[number] | typeof tools[number])}
   {#if visible(item)}
-    {@const title = sections[item] + (counts[item] ? ' · ' + counts[item] : '')}
+    {@const title = sections[item] + (counts[item] ? ' · ' + counts[item] + ' ' + countLabels[item] : '')}
     <a href={link(item)} aria-current={item === current ? 'page' : undefined} aria-label={title} title={title} onclick={() => mobile = false}>
       <UiIcon name={item}/><span class="name">{sections[item]}</span>
-      {#if counts[item]}<span class="count" aria-hidden="true">{counts[item]}</span>{/if}
+      {#if counts[item]}<span class="count" aria-hidden="true">{counts[item]}{#if item === 'completeness'} к проверке{/if}</span>{/if}
     </a>
   {/if}
 {/snippet}
@@ -45,7 +46,7 @@
   a, button { display:flex; align-items:center; justify-content:start; gap:11px; min-height:42px; padding:8px 12px; border:0; border-radius:5px; color:inherit; text-decoration:none; font-size:.9rem; font-weight:500; background:transparent; }
   a:hover, button:hover { background:#263c54; color:white; }
   a[aria-current] { background:#324d6c; color:white; box-shadow:inset 3px 0 #a5caff; }
-  .count { margin-left:auto; padding:0 5px; min-width:20px; text-align:center; color:#eaf3ff; background:#40566e; border-radius:3px; font-size:.77rem; }
+  .count { margin-left:auto; padding:0 5px; min-width:20px; text-align:center; white-space:nowrap; color:#eaf3ff; background:#40566e; border-radius:3px; font-size:.77rem; }
   .rail-toggle { margin-top:16px; color:#c1cfdc; }
   .mobile-toggle { display:none; }
   @media(min-width:851px) {

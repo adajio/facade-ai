@@ -118,7 +118,7 @@
 </script>
 
 {#if workSlice && facadeMode && terra?.enabled}
-  <TerraReadingProgress {confirmedStop} {api} contextId={context.params.get('context')} refreshKey={context.refreshKey} data={terra} slice={workSlice} updatedAt={terraUpdated} error={terraError} canEdit={context.canEdit}>
+  <TerraReadingProgress pinnedSlice={context.params.get('slice')} {confirmedStop} {api} contextId={context.params.get('context')} refreshKey={context.refreshKey} data={terra} slice={workSlice} updatedAt={terraUpdated} error={terraError} canEdit={context.canEdit}>
     {#snippet documents()}{#if terra?.receipt}<PackagePreparation {api} projectId={context.project.id} receiptId={terra.receipt.receiptId} refreshKey={context.refreshKey} compact />{/if}{/snippet}
   </TerraReadingProgress>
   {#if terra.receipt}

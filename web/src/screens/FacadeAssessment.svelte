@@ -202,7 +202,13 @@
     return () => { controller.abort(); if (timer) clearTimeout(timer); };
   });
 
-  const showTerra = $derived(!historicalVersion && preliminaryProject === context.project.id && !!preliminary && preliminary.catalogVersionId === summary?.catalogVersionId);
+  const originReview = $derived(context.params.get('originReview'));
+  const originRequirement = $derived(context.params.get('originRequirement'));
+  const originUrl = $derived(originReview && originRequirement ? scopedUrl(context.project.id, 'completeness', {
+    packageReview: originReview, requirement: originRequirement, result: context.params.get('result'), slice: context.params.get('slice'),
+  }) : undefined);
+  const showTerra = $derived(!historicalVersion && preliminaryProject === context.project.id && !!preliminary &&
+    (!originReview || preliminary.id === originReview) && preliminary.catalogVersionId === summary?.catalogVersionId);
 
   const statuses: PreliminaryStatus[] = ['present', 'partial', 'not_found', 'unassessed'];
   const resultFilter = $derived(showTerra && statuses.find(status => status === context.params.get('result')));
@@ -388,7 +394,14 @@
   <button type="button" disabled={reading} onclick={() => assessmentRetry++}>Повторить загрузку оценки</button>
 {/if}
 {#if !summary && !problem}<p class="card" role="status">Загружаем сводку оценки…</p>{/if}
-{#if summary && context.params.has('context') && !view}
+{#if summary && originUrl && (!showTerra || preliminaryError || view?.kind !== 'common' || active?.requirement.positionId !== originRequirement)}
+  {#if !preliminaryError && preliminaryProject !== context.project.id}
+    <p role="status">Сверяем требование с исходным разбором…</p>
+  {:else}
+    <Notice message="Связь с требованием актуальной оценки не подтверждена. Исходный разбор доступен по ссылке." />
+  {/if}
+  <a href={originUrl}>К требованию в исходном разборе</a>
+{:else if summary && context.params.has('context') && !view}
   <Notice message="Эта область недоступна в выбранной версии." />
   <a href={scopedUrl(context.project.id, mode === 'matrix' ? 'completeness' : mode, { revision: historicalVersion })}>Выбрать доступную область</a>
 {:else if summary && mode === 'facts'}
@@ -474,7 +487,11 @@
       <section class="requirement-detail" id={'review-' + active.id} aria-labelledby={'review-title-' + active.id}>
         <header class="review-header">
         <h2 id={'review-title-' + active.id} bind:this={heading} tabindex="-1">{requirementTitle(active.requirement)}</h2>
-        <a class="close-requirement" data-inline-requirement={active.id} href={url(view, undefined, context.filter, true)}>Свернуть требование</a>
+        {#if originUrl}
+          <a href={originUrl}>К требованию в исходном разборе</a>
+        {:else}
+          <a class="close-requirement" data-inline-requirement={active.id} href={url(view, undefined, context.filter, true)}>Свернуть требование</a>
+        {/if}
         </header>
         <div class="requirement-review-grid">
         <div class="requirement-evidence">
@@ -515,7 +532,7 @@
             {#if active.machine.outcome === 'needs_review'}
               <p>Запишите, что осталось уточнить, или укажите, почему требование можно исключить.</p>
             {:else}
-              <p>Сверьте по оригиналу вывод «{machineResult(active)}» и укажите основание решения.</p>
+              <p>Сверьте вывод по оригиналу и укажите основание решения.</p>
             {/if}
             <label>Действие по требованию
               <select bind:value={decisionAction} onchange={editDecision}>
@@ -561,8 +578,11 @@
         {#key active.id}
           <ClarificationControl {api} question={active} editable={context.canEdit && !historicalVersion} refresh={renew} />
         {/key}
-        {#if active.letterEligible}
-          <a class="button primary" href={scopedUrl(context.project.id, 'letters', { context: view.assessmentContextId })}>Подготовить письмо по подтверждённым пунктам</a>
+        {#if active.letterEligible && !historicalVersion}
+          <a class="button primary" href={scopedUrl(context.project.id, 'letters', {
+            context: view.assessmentContextId, requirement: active.id, filter: context.filter, result: context.params.get('result'),
+            slice: context.params.get('slice'), originReview, originRequirement,
+          })}>Подготовить письмо по подтверждённым пунктам</a>
         {:else if mode === 'questions'}
           <a class="button" href={scopedUrl(context.project.id, 'completeness', { context: view.assessmentContextId, revision: historicalVersion }, active.id)}>Открыть требование в комплектности</a>
         {/if}
@@ -572,7 +592,7 @@
         </div>
         </div>
         <details class="verification-details" open={current === 'partial' || current === 'remainder'}><summary>Подробности машинной и независимой проверки</summary>
-        <p>Формальный машинный вывод · {machineResult(active)}</p>
+        {#if reportRow}<p>Формальный машинный вывод · {machineResult(active)}</p>{/if}
         {#if active.machine.outcome === 'covered' && active.semanticRemainder?.state === 'open'}
           <p>По открытым источникам есть адресные опоры. Для вывода по всему требованию проверьте оставшиеся места и допустимые замены.</p>
         {/if}

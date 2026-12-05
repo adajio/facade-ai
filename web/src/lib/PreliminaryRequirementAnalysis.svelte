@@ -42,7 +42,7 @@
   {@const question = analysis?.applicability.kind !== 'excluded' ? preliminaryLetterQuestion(property) : undefined}
   <section class="property" aria-label={property.label}>
     <h5>{property.label}</h5>
-    <p><strong>{statusLabel(property)}</strong> · {property.finding}</p>
+    <p><strong>{statusLabel(property)}</strong>{#if property.finding.trim() !== row?.finding.trim()} · {property.finding}{/if}</p>
     {#if property.scope}
       <div class="scope">
         <p><strong>{property.scope.basis === 'literal' ? 'Надпись в источнике' : factScope[property.scope.kind]}</strong> · {property.scope.reason}</p>
@@ -105,6 +105,12 @@
     {/if}
     {#if analysis?.applicability.kind === 'excluded'}
       <p class="meta">Запрос по этому требованию в письмо не включён.</p>
+      {#if unresolved.length}
+        <details>
+          <summary>Сохранённые сведения по исключённому требованию</summary>
+          {#each unresolved as property (property.key)}{@render propertyDetails(property)}{/each}
+        </details>
+      {/if}
     {:else}
       {#each unresolved as property (property.key)}{@render propertyDetails(property)}{/each}
       {#if !unresolved.some(property => preliminaryLetterQuestion(property))}

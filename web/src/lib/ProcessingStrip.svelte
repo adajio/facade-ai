@@ -6,8 +6,8 @@
   import { mainStep, processTitle, processDetail, receiptPriority, stageNames, stateNames, uploadDisplay } from './process-status';
   import type { ProcessingStatus, ReceiptProcess } from '../../../src/modules/work-slice/processing-contract';
 
-  let {api,projectId,scopeId,refreshKey,confirmedStop=$bindable<string | undefined>()}: {
-    api:Api; projectId:string; scopeId:string; refreshKey:number; confirmedStop?:string;
+  let {api,projectId,scopeId,refreshKey,canEdit,packageReviews,confirmedStop=$bindable<string | undefined>()}: {
+    api:Api; projectId:string; scopeId:string; refreshKey:number; canEdit:boolean; packageReviews:boolean; confirmedStop?:string;
   }=$props();
   const transfers=getIntakeTransfers();
   let receipts=$state<ReceiptProcess[]>([]);
@@ -37,6 +37,18 @@
     return local?.running ? message + ' Параллельно идёт загрузка файлов.' : message;
   });
   const receiptId = $derived(localFirst ? local?.receiptId : current?.receiptId);
+  const action = $derived.by(() => {
+    if (stale || localFirst || !current || !step) return;
+    if (canEdit && step.stage === 'archive' && ['archive_encrypted','archive_corrupt'].includes(step.reason ?? '')) {
+      return { text:'Передать копию', href:scopedUrl(projectId,'receipts',{scope:scopeId,upload:1}) };
+    }
+    if (packageReviews && current.reviewId && step.stage === 'reading' && ['done','stopped'].includes(step.state)) {
+      return {text:step.state === 'done' ? 'Открыть разбор' : 'Сверить требования',
+        href:scopedUrl(projectId,'completeness',{packageReview:current.reviewId})};
+    }
+  });
+  const delayed = $derived(!localFirst && !stale && step?.changedAt && checked &&
+    (visibleState === 'running' || visibleState === 'waiting') && checked - Date.parse(step.changedAt) >= 300_000);
   const visible = $derived(!forbidden && (local || receipts.length || stale));
 
   $effect(() => {
@@ -45,6 +57,7 @@
   });
 
   function time(value:number|string) { return new Date(value).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}); }
+  function eventTime(value:string) { return new Date(value).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); }
   function receiptLink(id?:string) { return scopedUrl(projectId,'receipts',{scope:scopeId},id); }
 
   $effect(()=>{
@@ -94,7 +107,9 @@
         {#if current}<a class="receipt" aria-label={'Открыть поступление №'+current.number} href={receiptLink(receiptId)}>Поступление №{current.number}</a>
         {:else if receiptId}<a class="receipt" href={receiptLink(receiptId)}>К поступлению</a>{/if}
       </div>
-      {#if detail}<p>{detail}</p>{/if}</div>
+      {#if detail}<p>{detail}</p>{/if}
+      {#if delayed && step?.changedAt}<p class="last-event">Последнее событие · {eventTime(step.changedAt)}</p>{/if}
+      {#if action}<a class="next-action" href={action.href}>{action.text} →</a>{/if}</div>
       {#if stale}<button class="strip-action" onclick={()=>poll?.()}>Обновить статус</button>{/if}
       <button class="strip-action expand" aria-label="Этапы обработки" aria-expanded={expanded} onclick={()=>{expanded=!expanded;if(!expanded) selectedId=undefined;}}>Этапы{ordered.length>1?' ('+ordered.length+' пост.)':''} <span aria-hidden="true">{expanded?'⌃':'⌄'}</span></button>
     </div>
@@ -111,7 +126,7 @@
             <li class:muted={!stage && !liveUpload}><strong>{label}</strong><span>{liveUpload?localView?.title:stage?stateNames[stage.state]+(stage.running && stage.state!=='running'?' · в работе '+stage.running:''):'Начало не подтверждено'}{#if stage && stage.total>1} · {stage.done}/{stage.total}{/if}</span></li>
           {/each}</ol>
         {/if}
-        {#if checked}<small>{#if step?.changedAt}Последнее событие этапа · {new Date(step.changedAt).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}. {/if}Статус проверен в {time(checked)}</small>{/if}
+        {#if checked}<small>{#if step?.changedAt}<span>Последнее событие этапа · {eventTime(step.changedAt)}</span>{/if}<span>Статус проверен в {time(checked)}</span></small>{/if}
       </div>
     {/if}
   </section>
@@ -130,6 +145,9 @@
   @keyframes turn{to{transform:rotate(360deg)}} @media(prefers-reduced-motion:reduce){[data-state=running] .state-icon{animation:none}}
   .copy{min-width:0;flex:1}.process-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 13px}.process-heading strong{font-size:1rem}.receipt{font-size:.83rem;color:var(--accent)}
   p{margin:3px 0 0;font-size:.88rem;overflow-wrap:anywhere}.strip-action,.other button{background:transparent;border:0;color:var(--accent);font-size:.85rem;padding:6px;min-height:32px;white-space:nowrap}.strip-action:hover,.other button:hover{text-decoration:underline}.expand span{padding-left:3px}
+  .next-action{display:inline-block;margin-top:4px;font-weight:600;font-size:.87rem;color:var(--accent);text-underline-offset:3px}
+  .last-event{font-size:.8rem;color:var(--muted)}
+  .process-extra small{display:flex;gap:4px 16px;flex-wrap:wrap}
   .process-extra{border-top:1px solid var(--border);padding:12px 17px}.other{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:9px}.other [aria-pressed=true]{text-decoration:underline}
   ol{list-style:none;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:0}
   li{display:grid;align-content:start;gap:2px;border-left:2px solid var(--border);padding-left:9px;font-size:.85rem}li.muted,li span,small{color:var(--muted)}small{display:block;margin-top:9px}

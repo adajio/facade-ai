@@ -24,7 +24,7 @@ export function receiptPriority(receipt: ReceiptProcess) {
 export function processTitle(step?: ProcessStep) {
   if (!step) return 'Состояние обработки пока не подтверждено';
   if (step.reason==='index_limited') return 'Часть файлов не вошла в индекс';
-  if (step.reason==='published' && step.state==='done') return 'Результат готов';
+  if (step.reason==='published' && step.state==='done') return 'Предварительный разбор готов';
   if (step.reason==='archive_recovery') return 'Распаковка ожидает продолжения';
   if (step.reason==='lease_expired') return 'Распознавание ожидает исполнителя';
   if (step.reason==='next_part') return 'Ожидается следующая часть файла';
@@ -46,6 +46,8 @@ export function processDetail(step?: ProcessStep, steps: ProcessStep[] = []) {
   if (step.reason==='window_unknown') return 'Нужно проверить исход запроса.'+parallel;
   if (step.reason==='window_refused') return 'Не все участки удалось прочитать.'+parallel;
   if (step.reason==='index_limited') return 'Проверьте доступность оригинала в описи.'+parallel;
+  if (step.reason==='no_useful_change' || step.reason==='no_new_targets') return 'Дальнейшее чтение не дало новых оснований. Можно сверить уже полученные результаты.'+parallel;
+  if (step.reason==='no_addressed_goal') return 'Сохранённый разбор доступен для сверки требований.'+parallel;
   if (step.reason && Object.hasOwn(readingStopMessages,step.reason)) return readingStopMessages[step.reason as ReadingStopReason]+parallel;
   if (step.reason==='unknown_response') return 'Ответ на отправленный запрос не подтверждён.'+parallel;
   if (step.reason==='request_rejected') return 'Запрос на распознавание отклонён.'+parallel;

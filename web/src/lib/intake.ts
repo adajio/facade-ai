@@ -5,7 +5,7 @@ import { ApiError, type Api, id } from './http';
 import { UploadParallelism } from './upload-parallelism';
 
 export function analysisScenarioLabel(scenario: 1 | 2): string {
-  return scenario === 1 ? 'Сценарий A1' : 'Сценарий A2';
+  return scenario === 1 ? 'Проверка по каталогу' : 'Первичный и углублённый разбор';
 }
 
 export type Receipt = {

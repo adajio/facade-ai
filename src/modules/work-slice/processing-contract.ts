@@ -4,5 +4,7 @@ export type ProcessStep = {
   stage: ProcessStage; state: ProcessState; reason: string | null; done: number; total: number;
   running: number; changedAt: string | null;
 };
-export type ReceiptProcess = { receiptId: string; number: number; steps: ProcessStep[] };
+export type ReceiptProcess = { receiptId: string; number: number; steps: ProcessStep[]; reviewId?: string };
 export type ProcessingStatus = { projectId: string; receipts: ReceiptProcess[] };
+export const projectProcessingPageSize = 100;
+export type ProjectListProcessing = { projects: Partial<Record<string, ReceiptProcess | null>> };

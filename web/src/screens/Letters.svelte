@@ -1,6 +1,6 @@
 <script lang="ts">
   import { copy as interfaceCopy } from '../lib/copy';
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import { Commands } from '../lib/commands';
   import { conflictMessage } from '../lib/conflict';
   import { date, label } from '../lib/format';
@@ -37,11 +37,13 @@
   type Eligible = { items: Ground[]; holds: unknown[] };
   type Supplement = { id: string; receiptId: string; sentId: string };
 
-  let { api, context, renew, open }: { api: Api; context: WorkspaceProps; renew: () => void; open: OpenEvidence } = $props();
+  let { api, context, renew, open, children }: {
+    api: Api; context: WorkspaceProps; renew: () => void; open: OpenEvidence; children?: Snippet;
+  } = $props();
   const commands = new Commands(() => api);
   let letters = $state<Summary[]>([]);
   let cursor = $state<string | null>(null);
-  let eligible = $state<Eligible>();
+  let eligibility = $state<{ key: string; refreshKey: number; value?: Eligible; error?: string }>();
   let assessmentOutcome = $state('');
   let letter = $state<Letter>();
   let revision = $state<Revision>();
@@ -73,7 +75,6 @@
   let busy = $state(false);
   let paging = $state(false);
   let problem = $state('');
-  let eligibleError = $state('');
   let listError = $state('');
   let detailError = $state('');
   let status = $state('');
@@ -81,6 +82,7 @@
   let activeResponse = $derived(context.params.get('response') ?? '');
   let historical = $derived(Boolean(context.revision || sentId || activeResponse));
   let activeId = $derived(context.objectId ?? '');
+  const requestedRequirement = $derived(context.params.get('requirement'));
   let base = $derived(projectV1(context.project.id) + '/letters');
   let facade = $state<FacadeAssessment>();
   let areaError = $state('');
@@ -101,10 +103,13 @@
   let target = $derived(assessmentContextId ? { assessmentContextId } : { scopeId: context.scopeId || undefined });
   let current = $derived(letter?.id === activeId ? letter : undefined);
   let currentRevision = $derived(revision && current && revision.id === (context.revision ?? current.revisionId) ? revision : undefined);
+  let selectionTarget = $derived(JSON.stringify([context.project.id, target.scopeId, target.assessmentContextId]));
+  const currentEligibility = $derived(eligibility?.key === selectionTarget && eligibility.refreshKey === context.refreshKey ? eligibility : undefined);
+  const eligible = $derived(currentEligibility?.value);
+  const eligibleError = $derived(currentEligibility?.error);
   let choices = $derived((eligible?.items ?? []).filter((item) => !recipient || item.recipient === recipient));
   let chosenGrounds = $derived(choices.filter((item) => checked.includes(selectionKey(item))));
   let selectionsChanged = $derived(Boolean(eligible && checked.length > chosenGrounds.length));
-  let selectionTarget = $derived(JSON.stringify([context.project.id, target.scopeId, target.assessmentContextId]));
   $effect(() => {
     void selectionTarget;
     checked = [];
@@ -131,6 +136,10 @@
     return scopedUrl(context.project.id, 'completeness', {
       scope: letter?.scopeId ?? (assessmentContextId ? undefined : context.scopeId),
       context: letter?.assessmentContextId ?? assessmentContextId,
+      ...(questionId && questionId === requestedRequirement ? {
+        filter: context.params.get('filter'), result: context.params.get('result'), slice: context.params.get('slice'),
+        originReview: context.params.get('originReview'), originRequirement: context.params.get('originRequirement'),
+      } : {}),
     }, questionId);
   }
   function asSelection(item: Ground): Selection {
@@ -176,29 +185,29 @@
     const scopeId = context.scopeId;
     const selection = target;
     const listPath = base;
-    void context.refreshKey;
+    const checkedAt = { key: selectionTarget, refreshKey: context.refreshKey };
     const stop = new AbortController();
     listError = '';
-    eligibleError = '';
     assessmentOutcome = '';
     api.json<Page<Summary>>(query(listPath, selection), { signal: stop.signal }).then((page) => {
       if (stop.signal.aborted) return;
       letters = page.items;
       cursor = page.nextCursor ?? null;
     }).catch((error) => { if (!stop.signal.aborted && !interrupted(error)) listError = describe(error); });
-    eligible = undefined;
     if (selection.scopeId || selection.assessmentContextId) {
       api.json<Eligible>(query(listPath + '/eligible', selection), { signal: stop.signal })
         .then(async (result) => {
           if (stop.signal.aborted) return;
-          eligible = result;
+          eligibility = { ...checkedAt, value: result };
           if (result.items.length || result.holds.length || selection.assessmentContextId) return;
           const outcome = await api.json<Assessment>(query(listPath.replace(/\/letters$/, '/assessments/current'), { scopeId }), {
             signal: stop.signal,
           }).catch(() => undefined);
           if (!stop.signal.aborted && outcome) assessmentOutcome = outcome.outcome;
         })
-        .catch((error) => { if (!stop.signal.aborted && !interrupted(error)) eligibleError = describe(error); });
+        .catch((error) => {
+          if (!stop.signal.aborted && !interrupted(error)) eligibility = { ...checkedAt, error: describe(error) };
+        });
     }
     return () => stop.abort();
   });
@@ -329,6 +338,7 @@
       }
       if (error instanceof ApiError && [409, 412, 422].includes(error.status)) {
         preview = '';
+        previewError = describe(error);
         if (error.code === 'letter_basis_stale') previewStale = true;
       }
       return false;
@@ -488,30 +498,42 @@
 <Notice kind="error" message={problem} />
 <Notice kind="success" message={status} />
 {#if packageMode && !activeId}
-  {#if areaError}<Notice kind="error" message={areaError} />
-  {:else if !facade}<p role="status">Загружаем области проверки…</p>
-  {:else if facade.contexts.length > 1}
+  {#if facade && facade.contexts.length > 1}
     <nav class="actions" aria-label="Область письма">{#each facade.contexts as area (area.assessmentContextId)}
       <a class="button" aria-current={assessmentContextId === area.assessmentContextId ? 'page' : undefined}
         href={scopedUrl(context.project.id, 'letters', { context: area.assessmentContextId })}>{area.kind === 'common' ? 'Весь комплект' : area.name}</a>
     {/each}</nav>
-    {#if !assessmentContextId}<p>Выберите область, чтобы увидеть допустимые пункты и подготовить письмо.</p>{/if}
-  {:else if !facade.contexts.length}<p>Пока нет области проверки. <a href={assessmentUrl()}>Открыть комплектность</a></p>{/if}
+  {/if}
 {/if}
-{#if (context.scopeId || assessmentContextId) && !activeId}
-  <section class="card">
-    <h2>Пункты к запросу</h2>
-    <Notice kind="error" message={eligibleError} />
-    {#if eligible?.holds.length}
+{#if (context.scopeId || assessmentContextId || packageMode) && !activeId}
+  <section class="card" aria-labelledby="letter-ground-title">
+    <h2 id="letter-ground-title">Допуск к письму</h2>
+    {#if requestedRequirement && (context.scopeId || assessmentContextId)}
+      <a href={assessmentUrl(undefined, requestedRequirement)}>К решению по требованию</a>
+    {/if}
+    <Notice kind="error" message={eligibleError || areaError} />
+    {#if eligibleError || areaError}
+      <button type="button" onclick={renew}>Повторить проверку допуска</button>
+    {:else if !context.scopeId && !assessmentContextId}
+      {#if !facade}<p role="status">Загружаем области проверки…</p>
+      {:else if facade.contexts.length}<p>Выберите область, чтобы проверить допуск к письму.</p>
+      {:else}<p>Пока нет области проверки. <a href={assessmentUrl()}>Открыть комплектность</a></p>{/if}
+    {:else if !eligible}
+      <p role="status">Проверяем, какие пункты подтверждены для письма…</p>
+    {:else if eligible.holds.length}
       <Notice message="Разбор поступивших материалов удерживает актуальную выдачу для этой области." />
       <a href={assessmentUrl()}>Проверить основания по оригиналам</a>
-    {:else if eligible && !eligible.items.length}
+    {:else if !eligible.items.length}
+      <p>Подтверждено инженером к запросу · {eligible.items.length}</p>
       <p>{(assessmentOutcome || facade?.contexts.find((c) => c.assessmentContextId === assessmentContextId)?.outcome) === 'sufficient'
         ? 'Письмо не требуется. Комплект достаточен для выбранной области.'
         : interfaceCopy.noLetterItems}</p>
       <a href={assessmentUrl()}>Проверить комплектность</a>
-    {:else if eligible?.items.length}
+    {:else}
       <p>Подтверждено инженером к запросу · {eligible.items.length}</p>
+      {#if requestedRequirement && !eligible.items.some(item => item.questionId === requestedRequirement)}
+        <p role="status">Это требование сейчас не входит в подтверждённый состав.</p>
+      {/if}
       {#if context.canEdit}
         <form onsubmit={create}>
           {#if selectionsChanged}<p role="status">Основания части выбранных пунктов изменились. Сверьте их и отметьте снова.</p>{/if}
@@ -523,7 +545,7 @@
           </select></label>
           <ul class="plain-list">
             {#each choices as item (item.questionId)}
-              <li>
+              <li class:requested-ground={item.questionId === requestedRequirement}>
                 <label><input type="checkbox" bind:group={checked} value={selectionKey(item)} disabled={!recipient} /> {item.subject} · {label(item.kind)}</label>
                 <p>{item.wording}</p>
                 <a href={assessmentUrl(undefined, item.questionId)}>Открыть требование и решение</a>
@@ -536,12 +558,14 @@
         </form>
       {:else}
         <ul class="plain-list">{#each eligible.items as item (item.questionId)}
-          <li>{item.subject} · {label(item.kind)}<EvidenceButtons citations={supports(item)} {open} /></li>
+          <li class:requested-ground={item.questionId === requestedRequirement}>{item.subject} · {label(item.kind)}<EvidenceButtons citations={supports(item)} {open} /></li>
         {/each}</ul>
       {/if}
     {/if}
   </section>
 {/if}
+
+{@render children?.()}
 
 <div class:split={Boolean(activeId)}>
   <section class="card table-card">
@@ -597,26 +621,6 @@
             <h3>{responseRecord.kind === 'refusal' ? 'Отказ' : 'Ответ'} · {date(responseRecord.receivedAt)}</h3>
             <pre>{responseRecord.text}</pre>
           {:else if currentRevision}
-            {#if context.revision}
-              <h3>История · редакция {currentRevision.version}</h3>
-              <pre>{currentRevision.text}</pre>
-            {:else if current.status === 'confirmed'}
-              <h3>Предпросмотр актуального текста</h3>
-              <Notice message={previewError} />
-              {#if previewStale}<a href={url()}>Сверить актуальные пункты для письма</a>{/if}
-              {#if preview}
-                <pre data-testid="current-letter-text">{preview}</pre>
-                <div class="actions">
-                  <button type="button" disabled={busy} onclick={copy}>Копировать текст</button>
-                  {#if context.canEdit}
-                    <button type="button" disabled={busy} onclick={() => exportLetter('txt')}>Выгрузить TXT</button>
-                    <button type="button" disabled={busy} onclick={() => exportLetter('docx')}>Выгрузить DOCX</button>
-                  {/if}
-                </div>
-              {/if}
-            {:else}
-              <h3>Сохранённый черновик</h3><pre>{currentRevision.text}</pre>
-            {/if}
             <h3>Основания</h3>
             <ul class="plain-list">{#each currentRevision.items as item (item.id)}
               <li>
@@ -625,6 +629,33 @@
                 <EvidenceButtons citations={supports(item)} {open} />
               </li>
             {/each}</ul>
+            {#if context.revision}
+              <h3>История · редакция {currentRevision.version}</h3>
+              <pre>{currentRevision.text}</pre>
+            {:else if current.status === 'confirmed'}
+              <h3>Предпросмотр актуального текста</h3>
+              {#if preview}
+                <p>Редакция допущена по актуальным основаниям. Подтверждённых пунктов · {currentRevision.items.length}.</p>
+                <pre data-testid="current-letter-text">{preview}</pre>
+                <div class="actions">
+                  <button type="button" disabled={busy} onclick={copy}>Копировать текст</button>
+                  {#if context.canEdit}
+                    <button type="button" disabled={busy} onclick={() => exportLetter('txt')}>Выгрузить TXT</button>
+                    <button type="button" disabled={busy} onclick={() => exportLetter('docx')}>Выгрузить DOCX</button>
+                  {/if}
+                </div>
+              {:else if previewError}
+                <Notice message={previewError} />
+                {#if previewStale}<a href={url()}>Сверить актуальные пункты для письма</a>
+                {:else}<button type="button" onclick={renew}>Повторить проверку допуска</button>{/if}
+              {:else}
+                <p role="status">Проверяем допуск этой редакции…</p>
+              {/if}
+            {:else}
+              <h3>Сохранённый черновик</h3>
+              <p>Для отправки требуется подтверждение этой редакции.</p>
+              <pre>{currentRevision.text}</pre>
+            {/if}
             {#if context.canEdit && currentRevision.status === 'confirmed'}
               <button type="button" onclick={prepareSent}>Зафиксировать отправку</button>
             {/if}
@@ -712,3 +743,7 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .requested-ground { border-inline-start: 2px solid var(--rail); padding-inline-start: .65rem; }
+</style>

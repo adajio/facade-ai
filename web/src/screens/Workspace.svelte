@@ -439,7 +439,7 @@
       {/if}
     </div>
     {#if !masked && !project.scopeId && !missingScope && !isolatedSection}
-      {#key project.id}<ProcessingStrip {api} {projectId} {scopeId} {refreshKey} bind:confirmedStop />{/key}
+      {#key project.id}<ProcessingStrip {api} {projectId} {scopeId} {refreshKey} canEdit={context.canEdit} packageReviews={!!project.intakeMode} bind:confirmedStop />{/key}
     {/if}
     {#if section !== 'members'}
       {#if scopeForm}
@@ -477,7 +477,8 @@
           {:else if section === 'completeness' && showPreliminary && route.params.get('packageReview')}
             {#key route.params.get('packageReview')}
               <PreliminaryPackageReview {api} projectId={project.id} {refreshKey} mode="review"
-                pinnedId={route.params.get('packageReview')!} statusQuery={route.params.get('result')}/>
+                pinnedId={route.params.get('packageReview')!} statusQuery={route.params.get('result')}
+                requirement={route.params.get('requirement')} slice={pinnedSlice} canEdit={context.canEdit} />
             {/key}
           {:else if section === 'completeness'}
             {#if project.intakeMode && (!scopeId || route.params.has('context')) && !project.scopeId}
@@ -503,10 +504,19 @@
           {:else if section === 'copilot'}
             <Copilot {api} {context} {navigate} budget={copilotBudget} />
           {:else if section === 'letters'}
-            {#if showPreliminary}
-              {#key project.id}<PreliminaryPackageReview {api} projectId={project.id} {refreshKey} mode="letter" canEdit={context.canEdit} />{/key}
+            {#if showPreliminary && route.params.get('packageReview')}
+              {#key route.params.get('packageReview')}
+                <PreliminaryPackageReview {api} projectId={project.id} {refreshKey} mode="letter" canEdit={context.canEdit}
+                  pinnedId={route.params.get('packageReview')!} statusQuery={route.params.get('result')}
+                  requirement={route.params.get('requirement')} slice={pinnedSlice} />
+              {/key}
+            {:else}
+              <Letters {api} {context} {renew} open={openEvidence}>
+                {#if showPreliminary}
+                  {#key project.id}<PreliminaryPackageReview {api} projectId={project.id} {refreshKey} mode="letter" canEdit={context.canEdit} />{/key}
+                {/if}
+              </Letters>
             {/if}
-            <Letters {api} {context} {renew} open={openEvidence} />
           {:else if section === 'settings' && !project.scopeId}
             <ProjectSettings {project} />
           {:else if section === 'members' && available(project, 'project:manage')}

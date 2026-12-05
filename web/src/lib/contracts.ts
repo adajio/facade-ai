@@ -1,4 +1,5 @@
 import type { OriginalBasis } from './facade-assessment';
+export type { ProjectListProcessing } from '../../../src/modules/work-slice/processing-contract';
 
 export type Actor = {
   id: string;
