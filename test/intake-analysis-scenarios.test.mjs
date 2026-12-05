@@ -190,6 +190,44 @@ test('A1 keeps all grounded drawing sources in a stable order with distinct refe
   assert.match(text,/Указания по позиции есть в файлах Альбом\.pdf\./);
 });
 
+test('A1 consolidates a recorded product and linked dimensional aliases while preserving distinct measurements and sources', async () => {
+  const catalog = JSON.parse(await readFile('infra/catalogs/intake-stage-1.json','utf8'));
+  const requirements = catalog.requirements.filter(item=>item.key==='data.cladding');
+  const files = [
+    {versionId:'facades',path:'Фасады.dwg',format:'dwg'},
+    {versionId:'notes',path:'Альбом.pdf',format:'pdf'},
+    {versionId:'other',path:'Ведомость.pdf',format:'pdf'},
+    {versionId:'ref',path:'Ссылки.pdf',format:'pdf'},
+  ];
+  const fact = (target,versionId,subject,value,quote,anchor) => ({
+    target,role:'drawing',subject,value,quote,source:{versionId,anchor,quote},
+  });
+  const facts = [
+    fact('facts/cladding-product','facades','Клинкерная плитка Vega Original P 201','250х68х18 мм',
+      'Клинкерная плитка Vega Original P 201, 250х68х18 мм','product'),
+    fact('data.cladding/1','notes','Клинкерная плитка Vega Original P','18 мм','201, 250×68×18мм','variant'),
+    fact('data.cladding/1','notes','Клинкерная плитка Vega Original P 201','21 мм','толщина 21 мм для цоколя','plinth'),
+    fact('data.cladding/1','other','Клинкерная плитка Vega Original P 202','18 мм','Толщина 18 мм','other'),
+    fact('data.cladding/1','other','Панель кассетная Z толщиной','2,0 мм','Панель кассетная Z толщиной 2,0 мм','panel-a'),
+    fact('data.cladding/1','notes','панель кассетная Z','2.0мм','панель кассетная Z 2.0мм','panel-b'),
+    fact('data.cladding/1','ref','к разрезу Б.4-204:','0,8 мм','лист оцинкованный 600×0,8 мм','reference'),
+    fact('data.cladding/1','ref','см. узел S-1','0,7 мм','лист 0,7 мм','another-reference'),
+    fact('data.cladding/1','ref','Лист из стали с','1 мм','толщина 1 мм','fragment'),
+  ];
+  const request = (items,inventory)=>evaluateChecklist(requirements,items,inventory,false).requests[0].text;
+  const text = request(facts,files);
+  assert.equal(text,request(facts.toReversed(),files.toReversed()));
+  assert.match(text,/Клинкерная плитка Vega Original P 201 \(250х68х18 мм\)/);
+  assert.match(text,/Клинкерная плитка Vega Original P 201 \(21 мм\)/);
+  assert.match(text,/Клинкерная плитка Vega Original P 202 \(18 мм\)/);
+  assert.doesNotMatch(text,/Original P \(18 мм\)|разрезу|см\. узел|Лист из стали с|Ссылки\.pdf/);
+  assert.equal([...text.matchAll(/панель кассетная Z/giu)].length,1);
+  for (const file of files.slice(0,3)) assert.ok(text.includes(file.path));
+  const fallback = request(facts.slice(-3),files);
+  assert.match(fallback,/подтвердить толщину и способ крепления облицовки/);
+  assert.doesNotMatch(fallback,/разрезу|см\. узел|Лист из стали с/);
+});
+
 const url = process.env.SCENARIO_TEST_DATABASE_URL;
 test('sealed Scenario 1 receipt publishes from OCR, classification and facts, preserves supplements and prevents paid replay', {skip:!url}, async () => {
   const parsed = new URL(url);
