@@ -534,6 +534,8 @@ test("ordinary intake publishes a local conflict, then keeps sent history after 
       quote: `Width delivered, ${savedQuote}`, savedQuote, statement: { status: "not_delivered", item: "Width" } },
   ]);
   if (withBrowser) await browserRoute.openInventory(projectId, initial);
+  // Package work needs an immutable preparation manifest.
+  await request("POST", `/api/receipts/${initial}/seal`, { manifestVersion: 1 });
   await finishReading();
   const observed = await assessment();
   assert.equal(observed.catalogVersionId, null);
@@ -579,7 +581,7 @@ test("ordinary intake publishes a local conflict, then keeps sent history after 
   await verifyConflicts();
   const early = await assessment();
   assert.equal(early.catalogVersionId, catalog.id);
-  assert.equal(early.coverage.inventory.complete, false);
+  assert.equal(early.coverage.inventory.complete, true);
   assert.equal(early.coverage.subject.complete, false);
   assert.equal(early.coverage.reading.complete, false);
   assert.equal(early.contexts.find(({ kind }) => kind === "common").questions[0].semanticRemainder.state, "open");
@@ -643,7 +645,6 @@ test("ordinary intake publishes a local conflict, then keeps sent history after 
     revisionId: letter.revisionId, itemIds: saved.items.map(({ id }) => id), recipient, text: text.text,
     sentAt: new Date().toISOString(),
   }, { status: 201 })).json();
-  await request("POST", `/api/receipts/${initial}/seal`, { manifestVersion: 1 });
   const supplement = await uploadReceipt([
     drawing("supplement-a.pdf", "Thickness", "15", "R6"), drawing("supplement-b.pdf", "Thickness", "15", "R7"),
   ]);

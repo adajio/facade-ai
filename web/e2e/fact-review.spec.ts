@@ -161,7 +161,7 @@ test('Сведения сохраняют пять инженерных дейс
   await expect(row(source)).toContainText('зависимый вывод требует сверки');
   expect((await eligible()).items).toEqual([expect.objectContaining({ questionId: silence.id, kind: 'clarification' })]);
   await page.getByRole('navigation', { name: 'Разделы проекта' }).getByRole('link', { name: /^Письма(?:\s|$)/u }).click();
-  await expect(page.getByText('Доступно для запроса · 1', { exact: true })).toBeVisible();
+  await expect(page.getByText('Подтверждено инженером к запросу · 1', { exact: true })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /Variable profile clearance/u })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /Anchor plan/u })).toHaveCount(0);
 
