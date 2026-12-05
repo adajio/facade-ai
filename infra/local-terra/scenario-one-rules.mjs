@@ -48,9 +48,12 @@ export function collectEvidence(targets, lines, output, kind) {
         typeof subject !== 'string' || subject.length > 180 || !subject.trim() ||
         !subjectSource?.text.includes(subject) ||
         (subjectSource === line ? !quote.includes(subject) : !sharesNote(line,subjectSource)))) return [];
+    // A schedule of rooms can point to a plan, but cannot prove a plan was supplied.
+    const scheduleOnly = target.key==='doc.floor_plans' && [quote,line.text].some(
+      text=>/^\s*экспликация помещений(?:\s|$)/iu.test(text));
     return [{target:target.id, role:entry.role, quote, ...(kind === 'value' && {value,subject,
       ...(subjectSource !== line && {contextSource:sourceOf(subjectSource,subject)})}),
-      ...(kind === 'presence' && reference === true && {reference:true}), source:sourceOf(line,quote)}];
+      ...(kind === 'presence' && (reference === true || scheduleOnly) && {reference:true}), source:sourceOf(line,quote)}];
   });
   return {evidence, rejected:evidence.length !== output.evidence.length};
 }
@@ -114,7 +117,7 @@ function claddingRequest(matches, extra) {
 
 function requestFor({requirement, status, missing, formats, matches, accepted, byVersion, coverageComplete, conflict, claddingGap, substrate}) {
   const name = draftLabels.get(requirement.key) ?? requirement.part;
-  if (conflict) return 'Просим уточнить расхождение по позиции «' + name + '».';
+  if (conflict) return ['Просим уточнить расхождение по позиции «' + name + '».',claddingGap].filter(Boolean).join(' ');
   if (claddingGap) return claddingGap;
   if (substrate.length && status !== 'present') {
     const grades = substrate.filter(item=>/^[DД]\s*\d{3,4}$/iu.test(item.value.trim()));
@@ -154,7 +157,10 @@ export function evaluateChecklist(requirements, evidence, files, coverageComplet
     const confirmed = new Set(matches.map(item => item.target));
     const missing = positions.filter(position => !confirmed.has(position.id));
     const values = new Map();
-    for (const item of matches.filter(x => x.value)) {
+    // Several material labels, zones and fixing options can apply to the same cladding.
+    // A clash requires distinct thickness values for the same designation.
+    const constrained = requirement.key==='data.cladding' ? matches.filter(item=>item.target==='data.cladding/1') : matches;
+    for (const item of constrained.filter(x => x.value)) {
       const scope = JSON.stringify([item.target, fold(item.subject)]);
       const variants = values.get(scope) ?? new Set();
       variants.add(fold(item.value).replace(/(\d)\s+(?=[a-zа-я])/gu,'$1'));

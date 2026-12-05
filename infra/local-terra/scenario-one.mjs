@@ -1,6 +1,6 @@
-import { classificationModel, digest, extractionModel } from './scenario-one-provider.mjs';
+import { classificationModel, digest, expandedOutputLimit, extractionModel, scenarioOneRequest } from './scenario-one-provider.mjs';
 import { checklistTargets, collectEvidence, composeScenarioOneDraft, evaluateChecklist } from './scenario-one-rules.mjs';
-import { noteStart, readExplicitNotes } from './scenario-one-notes.mjs';
+import { noteStart, readDrawingCaptions, readExplicitNotes } from './scenario-one-notes.mjs';
 
 const maxCallsPerReceipt = 240;
 const maxTextBatch = 36_000;
@@ -37,25 +37,29 @@ function batches(lines) {
 
 export async function journalledScenarioCall({db,snapshot,transaction,lockIntakeProject,provider,isStopped,isPaused,recordActivity}, operation, request) {
   const {projectId,receiptId,preparationId} = snapshot;
-  const key = digest(operation), hash = digest(request), args = [projectId,receiptId,key,hash];
+  const configured = scenarioOneRequest(operation[1],request);
+  const key = digest(operation), hash = digest(configured), args = [projectId,receiptId,key,hash];
   const stage = {ocr:'a1_ocr',presence:'a1_classification',value:'a1_facts'}[operation[1]];
-  const event = (client,requestId,status,reason) => stage && recordActivity?.(client,{
+  const event = (client,requestId,status,reason,telemetry) => stage && recordActivity?.(client,{
     projectId,receiptId,preparationId,stage,status,reason,
-    attemptKey:'scenario-a1-call:'+requestId,fields:{requestId,versionId:operation[0]},
+    attemptKey:'scenario-a1-call:'+requestId,fields:{requestId,versionId:operation[0],...telemetry},
   });
-  const report = async (requestId,status,reason) => {
-    try { await event(db,requestId,status,reason); }
-    catch { console.warn('scenario_a1_journal_write_failed',receiptId,requestId,status); }
+  const reportUnknown = async (requestId,reason,telemetry) => {
+    try { await event(db,requestId,'unknown',reason,telemetry); }
+    catch { console.warn('scenario_a1_journal_write_failed',receiptId,requestId,'unknown'); }
   };
   const select = `SELECT c.state,c.result, (
     SELECT a.reason FROM project_reading_activity a
     WHERE a.project_id=c.project_id AND a.receipt_id=c.receipt_id AND a.status='rejected'
       AND a.attempt_key='scenario-a1-call:'||c.provider_request_id::text ORDER BY a.id DESC LIMIT 1
     ) AS diagnostic FROM intake_scenario_one_calls c
-    WHERE c.project_id=$1 AND c.receipt_id=$2 AND c.request_key=$3 AND c.request_hash=$4`;
+    WHERE c.project_id=$1 AND c.receipt_id=$2 AND c.request_key=$3
+      AND (c.request_hash=$4 OR c.request_hash=$5 AND c.state='answered')
+    ORDER BY (c.request_hash=$4) DESC LIMIT 1`;
   const attempt = await transaction(db,async tx => {
     await lockIntakeProject(tx,projectId);
-    const {rows:[prior]} = await tx.query(select,args);
+    // Preserve usable answers from the old profile. Unknown sends are still gated by operation key.
+    const {rows:[prior]} = await tx.query(select,[...args,digest(request)]);
     if (prior) return prior;
     const {rows:[admission]} = await tx.query(`SELECT
       EXISTS (SELECT 1 FROM intake_receipts r JOIN projects p ON p.id=r.project_id
@@ -72,27 +76,30 @@ export async function journalledScenarioCall({db,snapshot,transaction,lockIntake
     if (admission.unresolved) return {state:'sending'};
     if (admission.used >= maxCallsPerReceipt) return {state:'limit'};
     const {rows:[reserved]} = await tx.query(`INSERT INTO intake_scenario_one_calls(project_id,receipt_id,request_key,request_hash,preparation_id,model,state)
-      VALUES ($1,$2,$3,$4,$5,$6,'sending') RETURNING provider_request_id AS "requestId"`,[...args,preparationId,request.model]);
+      VALUES ($1,$2,$3,$4,$5,$6,'sending') RETURNING provider_request_id AS "requestId"`,[...args,preparationId,configured.model]);
     await event(tx,reserved.requestId,'sending');
     return {state:'reserved',requestId:reserved.requestId};
   });
   if (attempt.state !== 'reserved') return attempt;
-  let diagnostic;
+  let diagnostic, telemetry;
   try {
-    const result = await provider({...request,requestId:attempt.requestId,onDiagnostic:code=>{ diagnostic=code; }});
+    const result = await provider({...configured,requestId:attempt.requestId,
+      onDiagnostic:code=>{ diagnostic=code; },onTelemetry:counters=>{telemetry=counters;}});
     const state = result === null ? 'rejected' : 'answered';
-    await db.query(`UPDATE intake_scenario_one_calls SET state=$5,result=$6::jsonb
-      WHERE project_id=$1 AND receipt_id=$2 AND request_key=$3 AND request_hash=$4 AND state='sending'`,
-      [...args,state,result === null ? null : JSON.stringify(result)]);
-    await report(attempt.requestId,state === 'answered' ? 'completed' : 'rejected',
-      state === 'rejected' ? diagnostic ?? 'provider_rejected' : undefined);
+    await transaction(db,async tx=>{
+      await tx.query(`UPDATE intake_scenario_one_calls SET state=$5,result=$6::jsonb
+        WHERE project_id=$1 AND receipt_id=$2 AND request_key=$3 AND request_hash=$4 AND state='sending'`,
+        [...args,state,result === null ? null : JSON.stringify(result)]);
+      await event(tx,attempt.requestId,state === 'answered' ? 'completed' : 'rejected',
+        state === 'rejected' ? diagnostic ?? 'provider_rejected' : undefined,telemetry);
+    });
     return {state,result,diagnostic};
   } catch (error) {
     // The request may have been billed. Keep its durable pre-send record.
     const reason = diagnostic ?? (error?.name === 'TimeoutError' ? 'provider_timeout_outcome_unknown'
       : ['scenario_one_response_too_large','scenario_one_provider_model_mismatch'].includes(error?.message)
         ? error.message : 'model_outcome_unknown');
-    await report(attempt.requestId,'unknown',reason);
+    await reportUnknown(attempt.requestId,reason,telemetry);
     return {state:'sending'};
   }
 }
@@ -124,6 +131,7 @@ async function indexedLines(db, snapshot, file, cursor) {
     lastParagraph = paragraph;
     lines.push({id:'T'+lines.length,text:row.text.slice(0,2000),versionId:file.versionId,originalSha256:file.originalSha256,
       ...(paragraph && {group:paragraph,position:ordinal,note}),
+      cadSpace:address?.locator?.space,
       anchor:JSON.stringify({unitId,lineId,address,blockId,blockOrdinal,ordinal,readerVersion:cursor.readerVersion})});
   }
   return {lines,pages:[...pages.values()],limited};
@@ -186,7 +194,8 @@ async function examineFile(args, file, cursor, targets, issues) {
     issues.add('нет читаемых строк в части документов');
     return [];
   }
-  const evidence = readExplicitNotes(lines,targets,args.snapshot.requirements);
+  const evidence = [...readDrawingCaptions(lines,targets,file.format),
+    ...readExplicitNotes(lines,targets,args.snapshot.requirements)];
   for (const [index,batch] of batches(lines).entries()) {
     if (issues.has('лимит обращений к модели') || args.isStopped()) break;
     for (const [kind,model,instruction] of [
@@ -205,26 +214,20 @@ async function examineFile(args, file, cursor, targets, issues) {
         }
       }
       if (!applicable.length) continue;
-      const call = (input, suffix=[]) => journalledScenarioCall(args,[file.versionId,kind,index,...suffix],{
+      const operation = [file.versionId,kind,index];
+      const request = {
         model,instruction:system+instruction+' Не более 18 записей в ответе, цитируй кратко. При отсутствии опоры верни пустой массив evidence.',
-        content:JSON.stringify({format:file.format,catalog:applicable,lines:input.map(({id,text,group}) => group ? [id,text,group] : [id,text])}),
-      });
-      const result = await call(batch);
-      if (result.state === 'rejected' && result.diagnostic === 'provider_answer_unusable' && batch.length >= 40) {
-        let middle = Math.floor(batch.length/2);
-        while (middle < batch.length-1 && batch[middle].group && batch[middle].group === batch[middle-1].group) middle++;
-        for (const [part,input] of [batch.slice(0,middle),batch.slice(middle)].entries()) {
-          saveEvidence(await call(input,['split',part]),input);
-        }
-      } else saveEvidence(result,batch);
-
-      function saveEvidence(answer,input) {
-        const validated = collectEvidence(applicable,input,answer.result,kind);
-        if (!validated) issues.add(callIssue(answer.state,'часть документов не классифицирована или факты не извлечены'));
-        else {
-          evidence.push(...validated.evidence);
-          if (validated.rejected) issues.add('часть ответов не подтверждена строками источника');
-        }
+        content:JSON.stringify({format:file.format,catalog:applicable,lines:batch.map(({id,text,group}) => group ? [id,text,group] : [id,text])}),
+      };
+      let answer = await journalledScenarioCall(args,operation,request);
+      if (kind === 'value' && answer.state === 'rejected' && answer.diagnostic === 'provider_output_limit') {
+        answer = await journalledScenarioCall(args,[...operation,'expanded-output'],{...request,maxTokens:expandedOutputLimit});
+      }
+      const validated = collectEvidence(applicable,batch,answer.result,kind);
+      if (!validated) issues.add(callIssue(answer.state,'часть документов не классифицирована или факты не извлечены'));
+      else {
+        evidence.push(...validated.evidence);
+        if (validated.rejected) issues.add('часть ответов не подтверждена строками источника');
       }
     }
   }

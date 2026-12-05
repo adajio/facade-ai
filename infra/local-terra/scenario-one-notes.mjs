@@ -30,6 +30,25 @@ function fact(target, line, value, subjectLine, subject) {
     contextSource:sourceOf(subjectLine,subject)};
 }
 
+const axis = String.raw`(?:\d{1,4}|\p{L}{1,3}\d{0,3})(?:/\d{1,3})?`;
+const span = axis + String.raw`\s*[-–—]\s*` + axis;
+const facadeCaption = new RegExp(String.raw`^фасады?\s+(?:в\s+осях\s+)?` +
+  span + String.raw`(?:[,;\s]+` + span + String.raw`)*$`, 'iu');
+
+export function readDrawingCaptions(lines, targets, format) {
+  if (!['dwg','dxf'].includes(format)) return [];
+  const facade = targets.find(target=>target.key==='doc.facades' && target.alternatives.some(
+    option=>option.mode==='presence' && option.sourceRole==='drawing'));
+  if (!facade) return [];
+  const result = [];
+  for (const line of lines) {
+    if (typeof line.cadSpace !== 'string' || !facadeCaption.test(line.cadSpace.trim())) continue;
+    const quote = line.text.replace(/^\s*\{\\f[^;\n]+;([^{}\n]+)\}\s*$/iu,'$1').trim();
+    if (facadeCaption.test(quote)) result.push({target:facade.id,role:'drawing',quote,source:sourceOf(line,quote)});
+  }
+  return result;
+}
+
 export function readExplicitNotes(lines, targets, requirements) {
   const canRead = new Set(targets.filter(target=>target.alternatives.some(option=>option.mode==='value' &&
     option.sourceRole==='drawing')).map(target=>target.id));
