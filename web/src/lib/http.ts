@@ -105,6 +105,8 @@ export function denied(error: unknown) {
 
 export function describe(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === 'google_drive_key_unavailable') return 'Импорт из Google Drive пока недоступен. Можно загрузить файлы напрямую.';
+    if (error.code === 'unsupported_public_url') return 'Проверьте формат публичной ссылки и доступ по ней.';
     if (error.code === 'scope_held') return 'Актуальная выдача удержана до разбора поступивших материалов.';
     if (error.code === 'hold_material_pending') return 'Материалы ещё не приняты или состав импорта продолжает формироваться.';
     if (error.code === 'letter_unconfirmed') return 'Редакция ещё не подтверждена.';

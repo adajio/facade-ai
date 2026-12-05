@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const openrouter = ['openrouter.ai', 'eu.openrouter.ai', 'us.openrouter.ai'];
 const cheaperinference = ['api.cheaperinference.com'];
+const yandexDisk = ['cloud-api.yandex.net', 'downloader.disk.yandex.ru', 'downloader.disk.yandex.net', 'mds.storage.yandex.net'];
 export const allowlists = {
   openrouter,
   cheaperinference,
@@ -15,7 +16,8 @@ export const allowlists = {
   'openrouter+featherless': [...openrouter, 'api.featherless.ai'],
   'cheaperinference+featherless': [...cheaperinference, 'api.featherless.ai'],
   'openrouter+cheaperinference+featherless': [...openrouter, ...cheaperinference, 'api.featherless.ai'],
-  import: ['cloud-api.yandex.net', 'downloader.disk.yandex.ru', 'downloader.disk.yandex.net', 'mds.storage.yandex.net'],
+  import: yandexDisk,
+  'import+google-drive': [...yandexDisk, 'www.googleapis.com'],
 };
 const blocked = new BlockList();
 for (const [prefix, bits] of [

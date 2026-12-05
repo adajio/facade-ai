@@ -8,7 +8,7 @@ import { classify, processArchive, processRemote } from "./processing.js";
 import { resetScratch } from "./scratch.js";
 import { releaseJobLock, setStatus, transaction, tryJobLock } from "./state.js";
 import type { Job, Status } from "./state.js";
-import { YandexDisk } from "./yandex.js";
+import { publicDisks } from "./public-sources.js";
 import type { PublicDisk } from "./yandex.js";
 
 const modeLockSql = "hashtextextended($1,0)";
@@ -123,7 +123,7 @@ export async function startImports(
   options: { storage?: IntakeStorage; transport?: PublicDisk } = {},
 ): Promise<void> {
   const storage = options.storage ?? createIntakeStorage(context.config.dataDir);
-  const transport = options.transport ?? new YandexDisk();
+  const transport = options.transport ?? publicDisks();
   async function loop(mode: "source" | "archive") {
     const scratch = { initialized: false };
     while (!context.signal.aborted) {

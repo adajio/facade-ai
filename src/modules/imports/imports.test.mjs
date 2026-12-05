@@ -76,6 +76,87 @@ test("Яндекс.Диск: обход дерева, скачивание, от
   }
 });
 
+test("Google Drive: публичная папка, страницы описи, ключи доступа и проверка файла", async () => {
+  const { GoogleDrive, googleDriveShare } = await load("imports/google-drive.js");
+  const key = "syntheticGoogleApiKey0000";
+  const folderMime = "application/vnd.google-apps.folder";
+  const share = googleDriveShare(new URL("https://drive.google.com/drive/folders/Root?usp=sharing&resourcekey=RootKey"));
+  assert.equal(share, "https://drive.google.com/drive/folders/Root?resourcekey=RootKey");
+  assert.equal(googleDriveShare(new URL("https://drive.google.com/file/d/Leaf/view?usp=sharing")),
+    "https://drive.google.com/file/d/Leaf/view");
+  const signal = AbortSignal.timeout(3000);
+  const file = { id: "Leaf", name: "a.pdf", mimeType: "application/pdf", size: "3",
+    sha256Checksum: digest("abc"), resourceKey: "LeafKey" };
+  const send = async (url, hosts, _signal, headers) => {
+    assert.deepEqual([...hosts], ["www.googleapis.com"]);
+    assert.equal(url.hostname, "www.googleapis.com");
+    assert.equal(url.searchParams.has("key"), false);
+    assert.equal(headers["X-Goog-Api-Key"], key);
+    assert.equal(url.searchParams.get("supportsAllDrives"), "true");
+    if (url.pathname.endsWith("/Root")) {
+      assert.equal(headers["X-Goog-Drive-Resource-Keys"], "Root/RootKey");
+      return response(200, JSON.stringify({ id: "Root", name: "Shared", mimeType: folderMime }));
+    }
+    if (url.pathname.endsWith("/Leaf")) {
+      if (url.searchParams.get("alt") !== "media") return response(200, JSON.stringify(file));
+      assert.equal(headers["X-Goog-Drive-Resource-Keys"], "Root/RootKey,Leaf/LeafKey");
+      return response(200, "abc", { "content-length": "3" });
+    }
+    const q = url.searchParams.get("q");
+    if (q === "'Sub' in parents and trashed = false") {
+      assert.equal(headers["X-Goog-Drive-Resource-Keys"], "Root/RootKey,Sub/SubKey");
+      return response(200, JSON.stringify({ files: [file] }));
+    }
+    assert.equal(q, "'Root' in parents and trashed = false");
+    if (url.searchParams.get("pageToken") === "page-two") {
+      return response(200, JSON.stringify({ files: [{
+        id: "Native", name: "Документ", mimeType: "application/vnd.google-apps.document",
+      }] }));
+    }
+    return response(200, JSON.stringify({ nextPageToken: "page-two", files: [{
+      id: "Sub", name: "Folder", mimeType: folderMime, resourceKey: "SubKey",
+    }] }));
+  };
+  const disk = new GoogleDrive(key, send);
+  const manifest = await disk.manifest(share, signal);
+  assert.deepEqual(manifest.map(({ path, kind, parent, restriction }) => [path, kind, parent, restriction]), [
+    ["Shared", "directory", null, undefined],
+    ["Shared/Folder", "directory", 0, undefined],
+    ["Shared/Документ", "file", 0, "google_drive_unsupported_file"],
+    ["Shared/Folder/a.pdf", "file", 1, undefined],
+  ]);
+  assert.equal(manifest[3].sha256, digest("abc"));
+  assert.equal((await (await disk.download(share, manifest[3], signal)).toArray()).join(""), "abc");
+  const single = await disk.manifest("https://drive.google.com/file/d/Leaf/view", signal);
+  assert.equal(single[0].path, "a.pdf");
+  const badRedirect = new GoogleDrive(key, async () => response(302, "", { location: "https://example.com/" }));
+  await assert.rejects(badRedirect.manifest(share, signal), { code: "remote_destination_rejected" });
+});
+
+test("Google Drive: возможности и валидация публичной ссылки зависят от серверного ключа", async t => {
+  const { publicShare } = await load("imports/public-sources.js");
+  const env = "FACADE_GOOGLE_DRIVE_API_KEY";
+  const previous = process.env[env];
+  t.after(() => {
+    if (previous === undefined) delete process.env[env];
+    else process.env[env] = previous;
+  });
+  delete process.env[env];
+  const url = "https://drive.google.com/file/d/public-file/view";
+  assert.throws(() => publicShare(url), { code: "google_drive_key_unavailable" });
+  assert.equal(publicShare("https://disk.yandex.ru/i/sample"), "https://disk.yandex.ru/i/sample");
+  process.env[env] = "syntheticGoogleApiKey0000";
+  assert.equal(publicShare(url), url);
+  for (const invalid of [
+    "https://drive.google.com.invalid/file/d/public-file/view",
+    "https://user@drive.google.com/file/d/public-file/view",
+    "https://drive.google.com:8443/file/d/public-file/view",
+    "https://drive.google.com/file/d/public-file/view?resourcekey=a&resourcekey=b",
+    "https://drive.google.com/file/d/public-file/view?resourcekey=%0d%0a",
+    "https://drive.google.com/file/d/public-file/view?next=https://example.com",
+  ]) assert.throws(() => publicShare(invalid), { code: "unsupported_public_url" });
+});
+
 test("Настроенный CONNECT-прокси получает только разрешённое назначение", async t => {
   const { YandexDisk } = await load("imports/yandex.js");
   const authorities = [];

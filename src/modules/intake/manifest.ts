@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { archiveFormat } from "../imports/policy.js";
-import { publicShare } from "../imports/yandex.js";
+import { publicShare } from "../imports/public-sources.js";
 import { MAX_RECEIPT_BYTES } from "./blob.js";
 import { conflict, IntakeError, invalid, notFound } from "./errors.js";
 import { appendIntakeEvent } from "./gate.js";

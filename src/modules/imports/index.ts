@@ -10,7 +10,8 @@ import { queuePublicImport } from "./intake-source.js";
 import { ImportIssue, importLimits } from "./policy.js";
 import { findJob, jobView, setStatus, tryJobLock } from "./state.js";
 import type { Job } from "./state.js";
-import { publicShare } from "./yandex.js";
+import { googleDriveKey } from "./google-drive.js";
+import { publicShare } from "./public-sources.js";
 
 export { queueArchive } from "./archive-queue.js";
 export { startImports } from "./worker.js";
@@ -43,7 +44,7 @@ export async function register(app: FastifyInstance): Promise<void> {
   app.get("/api/imports/capabilities", async request => {
     await requireAccess(app.db, request, { action: "session" });
     return {
-      channels: ["upload", "yandex_disk"],
+      channels: ["upload", "yandex_disk", ...(googleDriveKey() ? ["google_drive"] : [])],
       archiveFormats: ["zip", "rar", "7z"],
       limits: importLimits,
       archiveIsolationConfigured: Boolean(process.env.FACADE_CONVERTER_SOCKET),
