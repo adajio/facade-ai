@@ -638,10 +638,10 @@
           {#if remainder.omittedItems}<p>Ещё адресов с остатком · {remainder.omittedItems}</p>{/if}
         {/if}
         {#if active.machine.limitations?.length}<p class="meta">{active.machine.limitations.map((item) => contentReason(item, active!)).join(' · ')}</p>{/if}
+        </details>
         {#key active.id}
           <FacadeSupplementReview {api} question={active} canEdit={context.canEdit && !historicalVersion} refreshKey={context.refreshKey} {open} {renew} />
         {/key}
-        </details>
       </section>
       {/if}
     {/snippet}
